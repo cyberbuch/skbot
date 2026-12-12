@@ -59,6 +59,8 @@ pub async fn create_document(
     note: Option<String>,
     lines: Vec<DocLineInput>,
 ) -> Result<Sale, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::{record_key, round2, vat_split};

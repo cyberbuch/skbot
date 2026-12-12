@@ -187,6 +187,8 @@ pub async fn record_supplier_payment(
     note: Option<String>,
     bank_account_id: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query, transaction};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::{Purchase, SupplierPayment};
