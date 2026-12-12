@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::Supplier;
@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 pub async fn fetch_suppliers(user_id: String, company_id: String) -> Result<Vec<Supplier>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -31,6 +33,8 @@ async fn save_supplier(
     email: Option<String>,
     address: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
@@ -74,7 +78,7 @@ pub fn Suppliers() -> Element {
     let mut email = use_signal(|| String::new());
     let mut address = use_signal(|| String::new());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let hook_user = user_id.clone();

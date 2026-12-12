@@ -4,6 +4,9 @@ services:
     # Named volumes are created root-owned; the image defaults to nonroot.
     user: root
     command: start --user root --pass root --bind 0.0.0.0:8000 rocksdb:/data/skpos.db
+    ports:
+      # 8000 is taken by su-doxius-surreal-1 on this host; skpos uses 8001.
+      - "127.0.0.1:8001:8000"
     volumes:
       - skpos_data:/data
     healthcheck:

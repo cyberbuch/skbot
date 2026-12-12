@@ -6,3 +6,4 @@ skbot_data.db
 .env
 *.log
 /secret
+/backups

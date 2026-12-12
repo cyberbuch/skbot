@@ -1,10 +1,12 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, LoadingSpinner};
 use crate::models::KitchenOrder;
 use dioxus::prelude::*;
 
 #[server]
 async fn fetch_kitchen(user_id: String, company_id: String, shop_id: String) -> Result<Vec<KitchenOrder>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -20,6 +22,8 @@ async fn fetch_kitchen(user_id: String, company_id: String, shop_id: String) -> 
 
 #[server]
 async fn set_kot_status(user_id: String, company_id: String, id: String, status: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -39,7 +43,7 @@ pub fn Kitchen() -> Element {
     let mut tick = use_signal(|| 0u32);
     let mut error = use_signal(|| None::<String>);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone().unwrap_or_default();
 

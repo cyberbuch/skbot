@@ -30,6 +30,9 @@ pub async fn record_group_payment(
     amount: f64,
     note: Option<String>,
 ) -> Result<u32, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "payment.create", "payment", "", "").await;
     use crate::db::{fetch_all, transaction_multi};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::{round2, PAYMENT_METHODS};
@@ -148,6 +151,9 @@ pub async fn record_advance(
     amount: f64,
     note: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "payment.advance", "payment", "", "").await;
     use crate::db::{query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::PAYMENT_METHODS;
@@ -200,6 +206,8 @@ pub async fn fetch_advances(
     company_id: String,
     customer_id: Option<String>,
 ) -> Result<Vec<CustomerAdvance>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -226,6 +234,8 @@ pub async fn apply_advance(
     advance_id: String,
     sale_id: String,
 ) -> Result<f64, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, transaction_multi};
     use crate::db_helpers::{sq, sq_f64};
     use crate::models::round2;

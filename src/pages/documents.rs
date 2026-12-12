@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::{SelectInput, TextInput};
 use crate::models::{DocLineInput, Product, VAT_RATES};
@@ -58,7 +58,7 @@ pub fn Documents() -> Element {
     let mut lines = use_signal(|| Vec::<DocLineInput>::new());
     let mut saving = use_signal(|| false);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone();
 

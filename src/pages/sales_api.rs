@@ -60,6 +60,9 @@ pub async fn update_sale(
     note: Option<String>,
     due_date: Option<String>,
 ) -> Result<Sale, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "sale.edit", "sale", "", "").await;
     use crate::db::{fetch_all, fetch_one, transaction_multi};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::{record_key, round2, vat_split, SaleLine, VAT_RATES};
@@ -243,6 +246,9 @@ pub async fn void_sale(
     company_id: String,
     sale_id: String,
 ) -> Result<Sale, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "sale.void", "sale", "", "").await;
     use crate::db::{fetch_all, fetch_one, transaction_multi};
     use crate::db_helpers::{sq, sq_f64};
     use crate::models::{record_key, round2, SaleLine};
@@ -324,6 +330,9 @@ pub async fn merge_sales_into_invoice(
     due_date: Option<String>,
     note: Option<String>,
 ) -> Result<Sale, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "invoice.merge", "sale", "", "").await;
     use crate::db::{fetch_all, fetch_one, query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::{record_key, round2, vat_split, Sale, SaleLine};

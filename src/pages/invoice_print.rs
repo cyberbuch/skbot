@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, LoadingSpinner};
 use crate::models::{ReceiptData, Sale};
 use dioxus::prelude::*;
@@ -9,6 +9,8 @@ async fn fetch_invoice_data(
     company_id: String,
     sale_id: String,
 ) -> Result<(ReceiptData, Option<Sale>), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_one;
     use crate::db_helpers::sq;
 
@@ -26,6 +28,29 @@ fn date_only(iso: &str) -> String {
     iso.chars().take(10).collect()
 }
 
+/// Group invoice lines by (product, unit price, discount, VAT) for the printed A4:
+/// quantities and amounts are summed, so merged invoices print compactly.
+fn group_lines(lines: &[crate::models::SaleLine]) -> Vec<crate::models::SaleLine> {
+    let mut order: Vec<String> = Vec::new();
+    let mut map: std::collections::HashMap<String, crate::models::SaleLine> = std::collections::HashMap::new();
+    for l in lines {
+        let key = format!("{}|{}|{}|{}", l.product_id.clone().unwrap_or_default(), l.unit_price, l.discount_pct, l.vat_rate);
+        match map.get_mut(&key) {
+            Some(g) => {
+                g.qty += l.qty;
+                g.net_amount += l.net_amount;
+                g.vat_amount += l.vat_amount;
+                g.total += l.total;
+            }
+            None => {
+                order.push(key.clone());
+                map.insert(key, l.clone());
+            }
+        }
+    }
+    order.into_iter().filter_map(|k| map.remove(&k)).collect()
+}
+
 fn method_label(m: &str) -> &str {
     match m {
         "cash" => "в брой",
@@ -38,7 +63,7 @@ fn method_label(m: &str) -> &str {
 
 #[component]
 pub fn InvoicePrint(id: String) -> Element {
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let h_user = user_id.clone();
@@ -77,6 +102,7 @@ pub fn InvoicePrint(id: String) -> Element {
                 let rate = if d.sale.currency_rate > 0.0 { d.sale.currency_rate } else { 1.0 };
                 let cur = if d.sale.currency.is_empty() { "EUR".to_string() } else { d.sale.currency.clone() };
                 let cv = |v: f64| crate::models::round2(v.abs() * rate);
+                let grouped = group_lines(&d.lines);
                 let tax_event = d
                     .sale
                     .tax_event_date
@@ -177,7 +203,7 @@ pub fn InvoicePrint(id: String) -> Element {
                                 }
                             }
                             tbody {
-                                for (i, l) in d.lines.iter().enumerate() {
+                                for (i, l) in grouped.iter().enumerate() {
                                     {
                                         let unit_price = crate::models::round2(l.unit_price.abs() * rate);
                                         rsx! {

@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, Modal};
 use crate::components::forms::{SelectInput, TextInput};
 use crate::models::{Register, Shop, ShopGroup, SHOP_MODES};
@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 pub async fn fetch_shop_groups(user_id: String, company_id: String) -> Result<Vec<ShopGroup>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -28,6 +30,9 @@ async fn save_shop_group(
     description: Option<String>,
     sort_order: i32,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "shop_group.save", "shop_group", "", "").await;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
@@ -50,6 +55,9 @@ async fn save_shop_group(
 
 #[server]
 async fn delete_shop_group(user_id: String, company_id: String, id: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "shop_group.delete", "shop_group", &id, "").await;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -72,6 +80,8 @@ async fn delete_shop_group(user_id: String, company_id: String, id: String) -> R
 
 #[server]
 pub async fn fetch_shops(user_id: String, company_id: String) -> Result<Vec<Shop>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -97,6 +107,9 @@ async fn save_shop(
     phone: Option<String>,
     mode: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "shop.save", "shop", "", "").await;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
@@ -128,6 +141,8 @@ async fn save_shop(
 
 #[server]
 async fn toggle_shop_active(user_id: String, company_id: String, id: String, active: bool) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -141,6 +156,8 @@ async fn toggle_shop_active(user_id: String, company_id: String, id: String, act
 
 #[server]
 pub async fn fetch_registers(user_id: String, company_id: String, shop_id: String) -> Result<Vec<Register>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -162,6 +179,8 @@ async fn save_register(
     id: Option<String>,
     name: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -207,7 +226,7 @@ pub fn Shops() -> Element {
     let mut g_desc = use_signal(|| String::new());
     let mut g_sort = use_signal(|| "0".to_string());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let hook_user = user_id.clone();

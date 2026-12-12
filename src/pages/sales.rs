@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner, Modal};
 use crate::models::{Payment, Product, Sale, SaleLine, SaleLineInput};
 use crate::pages::sales_api::{merge_sales_into_invoice, update_sale, void_sale};
@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 async fn fetch_sales(user_id: String, company_id: String, shop_id: Option<String>) -> Result<Vec<Sale>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -29,6 +31,8 @@ async fn fetch_sale_detail(
     company_id: String,
     sale_id: String,
 ) -> Result<(Sale, Vec<SaleLine>, Vec<Payment>), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -61,6 +65,9 @@ async fn fetch_sale_detail(
 
 #[server]
 async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Result<Sale, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "sale.return", "sale", &sale_id, "").await;
     use crate::db::{fetch_all, fetch_one, query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64};
     use crate::models::record_key;
@@ -226,7 +233,7 @@ pub fn Sales() -> Element {
     let mut selected = use_signal(|| Vec::<String>::new());
     let mut merging = use_signal(|| false);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone();
 

@@ -1,4 +1,5 @@
 pub mod ai_scan;
+pub mod audit;
 pub mod bank_accounts;
 pub mod categories;
 pub mod companies;

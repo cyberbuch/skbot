@@ -8,6 +8,8 @@ use dioxus::prelude::*;
 /// future integration.
 #[server]
 pub async fn verify_vat(user_id: String, vat: String) -> Result<VatCheckResult, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
 

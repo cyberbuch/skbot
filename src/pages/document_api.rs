@@ -8,6 +8,8 @@ pub async fn fetch_documents(
     doc_type: Option<String>,
     customer_id: Option<String>,
 ) -> Result<Vec<Sale>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -288,6 +290,8 @@ pub async fn transform_document(
     doc_id: String,
     target: String,
 ) -> Result<Sale, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one, query};
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -384,6 +388,8 @@ pub async fn delete_document(
     company_id: String,
     doc_id: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query};
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;

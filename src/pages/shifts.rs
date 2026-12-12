@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::{Shift, ShiftReport};
@@ -7,6 +7,8 @@ use dioxus::prelude::*;
 
 #[server]
 async fn fetch_shifts(user_id: String, company_id: String, shop_id: String) -> Result<Vec<Shift>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -28,6 +30,8 @@ pub async fn open_shift(
     register_id: String,
     opening_cash: f64,
 ) -> Result<Shift, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query};
     use crate::db_helpers::{sq, sq_f64};
     use crate::server::guard::require_permission;
@@ -69,6 +73,8 @@ pub async fn open_shift(
 
 #[server]
 pub async fn shift_report(user_id: String, company_id: String, shift_id: String) -> Result<ShiftReport, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -159,6 +165,8 @@ async fn close_shift(
     counted_cash: f64,
     note: Option<String>,
 ) -> Result<ShiftReport, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::server::guard::require_permission;
@@ -183,7 +191,7 @@ async fn close_shift(
         return Err(ServerFnError::new("Смяната не е отворена."));
     }
 
-    let report = shift_report(user_id.clone(), company_id.clone(), shift_id.clone()).await?;
+    let report = shift_report(__sess_token.clone(), company_id.clone(), shift_id.clone()).await?;
 
     query(&format!(
         "UPDATE type::thing({}) SET status = 'closed', closed_at = time::now(), closing_cash = {}, expected_cash = {}, note = {}",
@@ -204,6 +212,8 @@ async fn add_cash_move(
     amount: f64,
     reason: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_f64};
     use crate::server::guard::require_permission;
@@ -276,7 +286,7 @@ pub fn Shifts() -> Element {
     let mut move_amount = use_signal(|| String::new());
     let mut move_reason = use_signal(|| String::new());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone().unwrap_or_default();
 

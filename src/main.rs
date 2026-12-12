@@ -18,6 +18,7 @@ mod db_helpers;
 mod error;
 
 use pages::ai_scan::AiScan;
+use pages::audit::Audit;
 use pages::bank_accounts::BankAccounts;
 use pages::categories::Categories;
 use pages::companies::Companies;
@@ -52,7 +53,7 @@ use pages::units::Units;
 use pages::users::Users;
 use pages::vat_reports::VatReports;
 
-use auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER, SESSION_TOKEN};
 
 #[derive(Clone, Routable, Debug, PartialEq)]
 enum Route {
@@ -119,6 +120,8 @@ enum Route {
     Roles {},
     #[route("/settings")]
     Settings {},
+    #[route("/audit")]
+    Audit {},
     #[route("/bank-accounts")]
     BankAccounts {},
     #[route("/fiscal")]
@@ -130,6 +133,8 @@ enum Route {
 
 #[server]
 async fn fetch_companies_minimal(user_id: String) -> Result<Vec<(String, String)>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
 
@@ -167,7 +172,7 @@ async fn fetch_companies_minimal(user_id: String) -> Result<Vec<(String, String)
 
 #[component]
 fn CompanySelector() -> Element {
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let companies = use_server_future(move || {
         let uid = user_id.clone();
         async move { fetch_companies_minimal(uid).await }
@@ -236,6 +241,8 @@ fn CompanySelector() -> Element {
 
 #[server]
 async fn fetch_shops_minimal(user_id: String, company_id: String) -> Result<Vec<(String, String, Option<String>)>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -264,7 +271,7 @@ async fn fetch_shops_minimal(user_id: String, company_id: String) -> Result<Vec<
 
 #[component]
 fn ShopSelector() -> Element {
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let h_user = user_id.clone();
@@ -356,6 +363,24 @@ fn AppLayout() -> Element {
         .unwrap_or_else(|| "Гост".to_string());
 
     if user.is_none() {
+        // If a session token exists (signal or localStorage), we are still validating it server-side.
+        #[cfg(feature = "web")]
+        let token_pending = SESSION_TOKEN.peek().is_some()
+            || web_sys::window()
+                .and_then(|w| w.local_storage().ok().flatten())
+                .and_then(|s| s.get_item("skpos_token").ok().flatten())
+                .is_some();
+        #[cfg(not(feature = "web"))]
+        let token_pending = false;
+
+        if token_pending {
+            return rsx! {
+                div { style: "display: flex; align-items: center; justify-content: center; min-height: 100vh;",
+                    p { style: "color: #7f8c8d;", "Проверка на сесията..." }
+                }
+            };
+        }
+
         return rsx! {
             div { style: "display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; gap: 16px;",
                 p { style: "color: #7f8c8d;", "Нужен е вход в системата." }
@@ -456,6 +481,7 @@ fn AppLayout() -> Element {
                     NavLink { to: "/users", label: "Потребители" }
                     NavLink { to: "/roles", label: "Роли и права" }
                     NavLink { to: "/settings", label: "Настройки" }
+                    NavLink { to: "/audit", label: "Одит журнал" }
                     NavLink { to: "/bank-accounts", label: "Банкови сметки" }
                     NavLink { to: "/fiscal", label: "Фискално (Tremol)" }
                 }
@@ -466,7 +492,12 @@ fn AppLayout() -> Element {
                         class: "nav-link",
                         style: "width: 100%; text-align: left; background: rgba(231,76,60,0.08); border: 1px solid rgba(231,76,60,0.35); color: #ff6b6b; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500;",
                         onclick: move |_| {
+                            let token = crate::auth::sess_token();
+                            spawn(async move {
+                                let _ = crate::pages::login::logout_user(token).await;
+                            });
                             *CURRENT_USER.write() = None;
+                            *SESSION_TOKEN.write() = None;
                             *CURRENT_COMPANY_ID.write() = None;
                             *CURRENT_SHOP_ID.write() = None;
                             nav.push("/login");
@@ -520,10 +551,26 @@ fn App() -> Element {
         {
             if let Some(window) = web_sys::window() {
                 if let Ok(Some(storage)) = window.local_storage() {
-                    if let Ok(Some(val)) = storage.get_item("skpos_user") {
-                        if let Ok(user) = serde_json::from_str::<crate::models::User>(&val) {
-                            *CURRENT_USER.write() = Some(user);
-                        }
+                    if let Ok(Some(token)) = storage.get_item("skpos_token") {
+                        *SESSION_TOKEN.write() = Some(token.clone());
+                        // Validate the session server-side; restore the user only if valid.
+                        spawn(async move {
+                            match crate::pages::login::resume_session(token).await {
+                                Ok(user) => {
+                                    *CURRENT_USER.write() = Some(user);
+                                }
+                                Err(_) => {
+                                    *SESSION_TOKEN.write() = None;
+                                    *CURRENT_USER.write() = None;
+                                    if let Some(w) = web_sys::window() {
+                                        if let Ok(Some(s)) = w.local_storage() {
+                                            let _ = s.remove_item("skpos_token");
+                                            let _ = s.remove_item("skpos_user");
+                                        }
+                                    }
+                                }
+                            }
+                        });
                     }
                     if let Ok(Some(val)) = storage.get_item("skpos_company_id") {
                         *CURRENT_COMPANY_ID.write() = Some(val);
@@ -544,17 +591,16 @@ fn App() -> Element {
 
         #[cfg(feature = "web")]
         {
-            let user = CURRENT_USER.read();
+            let token = SESSION_TOKEN.read();
             let cid = CURRENT_COMPANY_ID.read();
             let sid = CURRENT_SHOP_ID.read();
 
             if let Some(window) = web_sys::window() {
                 if let Ok(Some(storage)) = window.local_storage() {
-                    if let Some(u) = user.as_ref() {
-                        if let Ok(json) = serde_json::to_string(u) {
-                            let _ = storage.set_item("skpos_user", &json);
-                        }
+                    if let Some(t) = token.as_ref() {
+                        let _ = storage.set_item("skpos_token", t);
                     } else {
+                        let _ = storage.remove_item("skpos_token");
                         let _ = storage.remove_item("skpos_user");
                     }
 

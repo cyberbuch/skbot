@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, Modal};
 use crate::components::forms::TextInput;
 use crate::models::Category;
@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 pub async fn fetch_categories(user_id: String, company_id: String) -> Result<Vec<Category>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -27,6 +29,8 @@ async fn save_category(
     name: String,
     sort_order: i32,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -49,6 +53,8 @@ async fn save_category(
 
 #[server]
 async fn delete_category(user_id: String, company_id: String, id: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -79,7 +85,7 @@ pub fn Categories() -> Element {
     let mut name = use_signal(|| String::new());
     let mut sort_order = use_signal(|| "0".to_string());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let hook_user = user_id.clone();

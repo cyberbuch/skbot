@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::{SelectInput, TextInput};
 use crate::models::{CustomerAdvance, OutstandingRow, PAYMENT_METHODS};
@@ -14,6 +14,8 @@ pub async fn fetch_outstanding(
     company_id: String,
     customer_id: Option<String>,
 ) -> Result<(String, Vec<OutstandingRow>), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -52,6 +54,8 @@ pub async fn record_payment(
     amount: f64,
     note: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query, transaction};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::{Payment, Sale};
@@ -152,6 +156,8 @@ pub async fn fetch_supplier_outstanding(
     company_id: String,
     supplier_id: Option<String>,
 ) -> Result<Vec<crate::models::Purchase>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -297,7 +303,7 @@ pub fn Payments() -> Element {
     let mut apply_target = use_signal(|| None::<CustomerAdvance>);
     let mut apply_sale = use_signal(String::new);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone().unwrap_or_default();
 

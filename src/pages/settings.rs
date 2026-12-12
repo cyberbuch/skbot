@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner};
 use crate::components::forms::TextArea;
 use crate::models::Setting;
@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 async fn fetch_settings(user_id: String, company_id: String) -> Result<Vec<Setting>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -21,6 +23,9 @@ async fn fetch_settings(user_id: String, company_id: String) -> Result<Vec<Setti
 
 #[server]
 async fn save_setting(user_id: String, company_id: String, key: String, value: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "settings.save", "setting", &key, "").await;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::models::record_key;
@@ -52,7 +57,7 @@ pub fn Settings() -> Element {
     let mut batch_method = use_signal(|| "fifo".to_string());
     let mut loaded = use_signal(|| false);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let h_user = user_id.clone();

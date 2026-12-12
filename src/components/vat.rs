@@ -1,4 +1,4 @@
-use crate::auth::CURRENT_USER;
+
 use crate::components::common::Alert;
 use crate::components::forms::TextInput;
 use crate::models::VatCheckResult;
@@ -21,7 +21,7 @@ pub fn EikVatFields(
 ) -> Element {
     let mut check_result = use_signal(|| None::<Result<VatCheckResult, String>>);
     let mut checking = use_signal(|| false);
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
 
     let on_eik_change = move |new_eik: String| {
         let current_vat = vat();

@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::Expense;
@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 async fn fetch_expenses(user_id: String, company_id: String) -> Result<Vec<Expense>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -30,6 +32,8 @@ async fn save_expense(
     date: String,
     note: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::server::guard::require_permission;
@@ -63,6 +67,8 @@ async fn save_expense(
 
 #[server]
 async fn delete_expense(user_id: String, company_id: String, id: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -88,7 +94,7 @@ pub fn Expenses() -> Element {
     let mut note = use_signal(|| String::new());
     let mut date_default = use_signal(|| false);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone();
 

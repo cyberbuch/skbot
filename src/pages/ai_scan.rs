@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner};
 use crate::models::{AiScanLine, AiScanResult, Product, PurchaseLineInput};
 use dioxus::prelude::*;
@@ -117,6 +117,8 @@ pub async fn ai_scan_document(
     content_base64: String,
     multipage: bool,
 ) -> Result<AiScanResult, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -385,6 +387,8 @@ pub async fn fetch_scanned_names(
     user_id: String,
     company_id: String,
 ) -> Result<Vec<crate::models::ScannedName>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -404,6 +408,8 @@ pub async fn bind_scanned_name(
     id: String,
     product_id: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -617,7 +623,7 @@ pub fn AiScan() -> Element {
     let mut multipage = use_signal(|| false);
     let mut busy = use_signal(|| false);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone();
 

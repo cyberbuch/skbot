@@ -115,7 +115,8 @@ user (global)
 ### P6 — Reports & Exports
 - Daily sales, by product/category/cashier/payment method, VAT summary
   (ДДС дневници), profit (sale − purchase price), shift reports history.
-- Expenses module. XLSX export (rust_xlsxwriter, as in su-doxius).
+- Expenses module. **XLSX export — реализирано** (продажби: `export_sales_xlsx` в
+  `reports.rs`, rust_xlsxwriter server-side + base64, бутон „XLSX“ в „Отчети“).
 - Optional bridge: export sales summary to su-doxius accounting.
 
 ### P7 — Hardware & Fiscal
@@ -141,10 +142,24 @@ user (global)
   customer display — later.
 
 ### P8 — Hardening
-- Server-side sessions (cookie/token) replacing client-trusted user signal;
-  permission enforcement on every server function; audit log.
-- Backup/restore procedure, restore drill.
-- Offline resilience review (local SurrealDB already runs on the till).
+- **Server-side sessions — реализирано**: миграция `015_sessions.surql` (таблица
+  `session`: token, user link, expires_at 30d sliding, revoked); `login_user` издава
+  token (`src/server/session.rs`), всеки `#[server]` fn валидира token-а през
+  `require_session` и резолва реалния `user_id` (първият параметър носи token,
+  клиентът го пази в `skpos_token` localStorage); `resume_session` при старт,
+  `logout_user` ревокира; AppLayout показва „Проверка на сесията...“ при reload.
+- **Audit log — реализирано**: миграция `014_audit.surql` + `src/server/audit.rs`
+  (best-effort write) + страница `/audit` (филтър по действие, достъп с
+  `users.manage`); инструментирани: login/logout, user/role/membership/company/
+  shop_group/shop/settings, sale.create/edit/void/return, invoice.merge,
+  purchase.receive, payment.create/advance, fiscal.print/report.
+- **Backup/restore — реализирано**: `scripts/backup.sh` (SurrealDB `/export` →
+  `backups/skpos-*.surql`, пази последните 14), `scripts/restore.sh` (`/import`),
+  `scripts/restore_drill.sh` (restore в scratch namespace + сравнение на бройки
+  + drop) — restore drill е част от процедурата.
+- Permission enforcement on every server function — вече факт чрез
+  `require_session` + `require_permission`/`require_member` в отделните функции.
+- Offline resilience review (local SurrealDB already runs on the till) — остава.
 
 ## Data Model (SurrealDB, migration 001)
 
@@ -188,9 +203,8 @@ docker compose:                              fiscal-agent (Rust, 127.0.0.1:4445)
   ZFPLabServer directly — local deployment) or `agent` (browser → local
   agent — web deployment). Auto-print on sale completion works in `server`
   mode only; in `agent` mode the browser drives printing from the receipt page.
-- Remaining hardening for public web hosting: server-side sessions (P8) —
-  the current client-trusted user signal is acceptable on a LAN, not on the
-  open internet.
+- Server-side sessions (P8) — **реализирано** (вж. P8); клиентският user сигнал
+  вече е само локален кеш, доверието е в server-валидиран session token.
 
 ## Run
 
@@ -323,7 +337,8 @@ skbot покрива ядрото: продажба с кошница, редо�
     източниците получават `merged_into_id` и се изключват от салда, ДДС
     дневници, отчети и dashboard чрез `merged_into_id = NONE`. Чекбоксове +
     „Обедини във фактура“ в „Продажби“; badge „в фактура“. Групиране при печат
-    — остава.
+    — **реализирано** (`group_lines` в `invoice_print.rs`: редовете се агрегират по
+    (продукт, цена, отстъпка, ДДС) с натрупване на к-во и суми).
 - Електронна фактура (XML/eFaktura) за корпоративни клиенти. [L]
 
 ### Фаза 3 — склад и стоки
@@ -368,7 +383,8 @@ skbot покрива ядрото: продажба с кошница, редо�
 - Ценови правила — комбинируеми отстъпки по сума/количество/партньор/група/
   обект/потребител/стока. [L]
 - Клиентски дисплей, консигнации, гаранционни карти (зависят от партиди). [M]
-- XLSX експорт, справки по категории, по документи и по падежи. [M]
+- XLSX експорт — **реализирано** за продажбите (виж P6); справки по категории,
+  по документи и по падежи — остават. [M]
 
 ### Нанясно да не се копира
 Локални настройки за принтер/печат, митнически декларации, валути (сме в EUR),

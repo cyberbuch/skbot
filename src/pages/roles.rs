@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, Modal};
 use crate::components::forms::TextInput;
 use crate::models::{Role, PERMISSIONS};
@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 async fn fetch_roles(user_id: String, company_id: String) -> Result<Vec<Role>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -28,6 +30,9 @@ async fn save_role(
     description: Option<String>,
     permissions: Vec<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "role.save", "role", "", "").await;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
@@ -57,6 +62,9 @@ async fn save_role(
 
 #[server]
 async fn delete_role(user_id: String, company_id: String, id: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "role.delete", "role", &id, "").await;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -91,7 +99,7 @@ pub fn Roles() -> Element {
     let mut description = use_signal(|| String::new());
     let mut perms = use_signal(|| Vec::<String>::new());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let hook_user = user_id.clone();

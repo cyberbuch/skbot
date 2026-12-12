@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::RestaurantTable;
@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 pub async fn fetch_tables(user_id: String, company_id: String, shop_id: String) -> Result<Vec<RestaurantTable>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -29,6 +31,8 @@ async fn save_table(
     zone: Option<String>,
     seats: i32,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
@@ -51,6 +55,8 @@ async fn save_table(
 
 #[server]
 async fn delete_table(user_id: String, company_id: String, id: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -83,7 +89,7 @@ pub fn Tables() -> Element {
     let mut zone = use_signal(|| String::new());
     let mut seats = use_signal(|| "4".to_string());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone().unwrap_or_default();
 

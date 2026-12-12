@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner};
 use crate::models::{ReportData, ReportRow, VatReportRow};
 use dioxus::prelude::*;
@@ -26,6 +26,8 @@ async fn fetch_report(
     from: String,
     to: String,
 ) -> Result<ReportData, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -159,6 +161,8 @@ async fn export_sales_csv(
     from: String,
     to: String,
 ) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::models::Sale;
@@ -198,6 +202,74 @@ async fn export_sales_csv(
     Ok(csv)
 }
 
+/// XLSX export of the same sales listing as the CSV export (server-side, base64 result).
+#[server]
+async fn export_sales_xlsx(
+    user_id: String,
+    company_id: String,
+    shop_id: Option<String>,
+    group_id: Option<String>,
+    from: String,
+    to: String,
+) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::fetch_all;
+    use crate::db_helpers::sq;
+    use crate::models::Sale;
+    use crate::server::guard::require_permission;
+
+    require_permission(&user_id, &company_id, "reports.view").await?;
+    let (from_dt, to_dt) = date_bounds(&from, &to)?;
+    let shop_filter = match (&shop_id, &group_id) {
+        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::thing({})", sq(sid)),
+        (_, Some(gid)) if !gid.is_empty() => format!(
+            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::thing({}))",
+            sq(gid)
+        ),
+        _ => String::new(),
+    };
+    let sales: Vec<Sale> = fetch_all(&format!(
+        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM sale WHERE company_id = type::thing({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
+        sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
+    ))
+    .await
+    .map_err(ServerFnError::new)?;
+
+    use base64::Engine;
+    use rust_xlsxwriter::{Workbook, XlsxError};
+
+    let build = || -> Result<Vec<u8>, XlsxError> {
+        let mut wb = Workbook::new();
+        let ws = wb.add_worksheet();
+        ws.set_name("Продажби")?;
+        let bold = rust_xlsxwriter::Format::new().set_bold();
+        let headers = ["number", "date", "kind", "cashier", "customer", "subtotal", "discount", "total", "vat", "paid", "payment_status"];
+        for (c, h) in headers.iter().enumerate() {
+            ws.write_string_with_format(0, c as u16, *h, &bold)?;
+        }
+        for (r, s) in sales.iter().enumerate() {
+            let row = r as u32 + 1;
+            ws.write_number(row, 0, s.number as f64)?;
+            ws.write_string(row, 1, s.created_at.as_deref().unwrap_or(""))?;
+            ws.write_string(row, 2, &s.kind)?;
+            ws.write_string(row, 3, s.user_name.as_deref().unwrap_or(""))?;
+            ws.write_string(row, 4, s.customer_name.as_deref().unwrap_or(""))?;
+            ws.write_number(row, 5, s.subtotal)?;
+            ws.write_number(row, 6, s.discount_total)?;
+            ws.write_number(row, 7, s.total)?;
+            ws.write_number(row, 8, s.vat_total)?;
+            ws.write_number(row, 9, s.paid_total)?;
+            ws.write_string(row, 10, &s.payment_status)?;
+        }
+        ws.autofit();
+        Ok(wb.save_to_buffer()?)
+    };
+
+    let buf = build().map_err(|e| ServerFnError::new(format!("XLSX error: {}", e)))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(&buf))
+}
+
 #[component]
 pub fn Reports() -> Element {
     let mut tick = use_signal(|| 0u32);
@@ -207,7 +279,7 @@ pub fn Reports() -> Element {
     let mut defaults_set = use_signal(|| false);
     let mut group_filter = use_signal(|| String::new());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone();
 
@@ -307,6 +379,29 @@ pub fn Reports() -> Element {
         });
     };
 
+    let x_user = user_id.clone();
+    let x_company = company_id.clone();
+    let x_shop = shop_id.clone();
+    let on_xlsx = move |_| {
+        let uid = x_user.clone();
+        let cid = x_company.clone();
+        let sid = x_shop.clone();
+        let gid = group_filter();
+        let f = from();
+        let t = to();
+        error.set(None);
+        spawn(async move {
+            let gid = if gid.is_empty() { None } else { Some(gid) };
+            match export_sales_xlsx(uid, cid, sid, gid, f, t).await {
+                Ok(b64) => {
+                    let bytes = crate::ods::base64_decode(&b64);
+                    crate::ods::download_bytes("sales-export.xlsx", &bytes);
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
+
     let on_print = move |_| { let _ = document::eval("window.print();"); };
     let on_ods = move |_| {
         let rep = match &*report.read() {
@@ -363,6 +458,7 @@ pub fn Reports() -> Element {
                 }
                 Button { text: "Обнови".to_string(), variant: Some("primary".to_string()), onclick: move |_| tick += 1 }
                 Button { text: "Експорт CSV".to_string(), variant: Some("secondary".to_string()), onclick: on_export }
+                Button { text: "XLSX".to_string(), variant: Some("secondary".to_string()), onclick: on_xlsx }
                 Button { text: "ODS".to_string(), variant: Some("secondary".to_string()), onclick: on_ods }
                 Button { text: "Печат (PDF)".to_string(), variant: Some("secondary".to_string()), onclick: on_print }
                 select {

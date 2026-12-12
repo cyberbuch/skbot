@@ -7,6 +7,8 @@ pub async fn fetch_pos_products(
     company_id: String,
     customer_id: Option<String>,
 ) -> Result<Vec<Product>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, query};
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -93,6 +95,8 @@ pub async fn fetch_pos_products(
 
 #[server]
 pub async fn fetch_open_shift(user_id: String, company_id: String, shop_id: String) -> Result<Option<Shift>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_one;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -108,6 +112,8 @@ pub async fn fetch_open_shift(user_id: String, company_id: String, shop_id: Stri
 
 #[server]
 pub async fn fetch_held(user_id: String, company_id: String, shop_id: String) -> Result<Vec<Sale>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -123,6 +129,8 @@ pub async fn fetch_held(user_id: String, company_id: String, shop_id: String) ->
 
 #[server]
 pub async fn fetch_held_lines(user_id: String, company_id: String, sale_id: String) -> Result<Vec<SaleLine>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -138,6 +146,8 @@ pub async fn fetch_held_lines(user_id: String, company_id: String, sale_id: Stri
 
 #[server]
 pub async fn delete_held(user_id: String, company_id: String, sale_id: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -172,6 +182,9 @@ pub async fn complete_sale(
     hold: bool,
     doc_type: String,
 ) -> Result<Sale, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "sale.create", "sale", "", "").await;
     use crate::db::{query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::{record_key, round2, vat_split, VAT_RATES};

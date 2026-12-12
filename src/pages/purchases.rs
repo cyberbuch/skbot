@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::models::{Purchase, PurchaseLine, PurchaseLineInput};
 use crate::pages::suppliers::fetch_suppliers;
@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 pub async fn fetch_purchases(user_id: String, company_id: String, shop_id: Option<String>) -> Result<Vec<Purchase>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -25,6 +27,8 @@ pub async fn fetch_purchases(user_id: String, company_id: String, shop_id: Optio
 
 #[server]
 pub async fn fetch_purchase_detail(user_id: String, company_id: String, id: String) -> Result<(Purchase, Vec<PurchaseLine>), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -48,6 +52,8 @@ pub async fn fetch_purchase_detail(user_id: String, company_id: String, id: Stri
 
 #[server]
 pub async fn find_product_by_barcode(user_id: String, company_id: String, code: String) -> Result<Option<crate::models::Product>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_one;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -78,6 +84,8 @@ pub async fn save_purchase(
     lines: Vec<PurchaseLineInput>,
     kind: String,
 ) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::transaction_multi;
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::server::guard::require_permission;
@@ -154,6 +162,8 @@ pub async fn create_restock_order(
     shop_id: String,
     product_id: String,
 ) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query};
     use crate::db_helpers::sq;
     use crate::models::{sofia_today, PurchaseLineInput};
@@ -206,6 +216,9 @@ pub async fn create_restock_order(
 
 #[server]
 pub async fn receive_purchase(user_id: String, company_id: String, id: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "purchase.receive", "purchase", &id, "").await;
     use crate::db::{fetch_all, fetch_one, query, transaction};
     use crate::db_helpers::{sq, sq_f64};
     use crate::models::record_key;
@@ -393,7 +406,7 @@ pub fn Purchases() -> Element {
     let mut edit_lines = use_signal(|| Vec::<PurchaseLineInput>::new());
     let mut edit_kind = use_signal(|| "purchase".to_string());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone();
 
@@ -795,6 +808,8 @@ pub async fn create_return_from_purchase(
     company_id: String,
     id: String,
 ) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
     use crate::db_helpers::sq;
     use crate::models::{Purchase, PurchaseLine, PurchaseLineInput};

@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, LoadingSpinner};
 use crate::models::{FiscalConfig, ReceiptData};
 use dioxus::prelude::*;
@@ -87,6 +87,8 @@ async fn do_fiscal_print(cfg: FiscalConfig, user_id: String, company_id: String,
 
 #[server]
 pub async fn fetch_receipt(user_id: String, company_id: String, sale_id: String) -> Result<ReceiptData, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -167,7 +169,7 @@ pub fn Receipt(id: String) -> Element {
     let mut tick = use_signal(|| 0u32);
     let mut fiscal_error = use_signal(|| None::<String>);
     let mut printing = use_signal(|| false);
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let h_user = user_id.clone();

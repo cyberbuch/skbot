@@ -120,6 +120,13 @@ pub struct User {
     pub password_hash: Option<String>,
 }
 
+/// Result of a successful login: the user plus the server-issued session token.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LoginResult {
+    pub user: User,
+    pub token: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct Company {

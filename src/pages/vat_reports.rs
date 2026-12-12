@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner};
 use crate::models::{VatJournalRow, VatReport, VatSummary};
 use dioxus::prelude::*;
@@ -16,6 +16,8 @@ async fn fetch_vat_report(
     from: String,
     to: String,
 ) -> Result<VatReport, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::models::{round2, Sale, SaleLine};
@@ -111,6 +113,8 @@ async fn export_vat_csv(
     from: String,
     to: String,
 ) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     let report = fetch_vat_report(user_id, company_id, shop_id, group_id, from, to).await?;
     let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
     let mut csv = String::from(
@@ -140,7 +144,7 @@ pub fn VatReports() -> Element {
     let mut defaults_set = use_signal(|| false);
     let mut group_filter = use_signal(|| String::new());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone();
 

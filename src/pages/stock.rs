@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::{Batch, StockMove, StockRow};
@@ -7,6 +7,8 @@ use dioxus::prelude::*;
 
 #[server]
 async fn fetch_stock(user_id: String, company_id: String, shop_id: String) -> Result<Vec<StockRow>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -29,6 +31,8 @@ async fn adjust_stock(
     new_qty: f64,
     note: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction};
     use crate::db_helpers::{sq, sq_f64};
     use crate::models::record_key;
@@ -79,6 +83,8 @@ async fn fetch_stock_moves(
     company_id: String,
     shop_id: String,
 ) -> Result<Vec<StockMove>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -112,7 +118,7 @@ pub fn Stock() -> Element {
     let mut transfer_qty = use_signal(|| String::new());
     let mut transfer_note = use_signal(|| String::new());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone().unwrap_or_default();
 
@@ -580,6 +586,8 @@ pub fn Stock() -> Element {
 /// Метод за разпределение по партиди от настройките на фирмата (default fifo).
 #[server]
 pub async fn fetch_batch_method(user_id: String, company_id: String) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -612,6 +620,8 @@ pub async fn batch_consume_statements(
     kind: String,
     ref_expr: String,
 ) -> Result<(Vec<String>, f64), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::batches::{plan_allocation, BatchRef};
     use crate::db::query;
     use crate::db_helpers::{sq, sq_f64};
@@ -621,7 +631,7 @@ pub async fn batch_consume_statements(
     if !qty.is_finite() || qty <= 0.0 {
         return Ok((vec![], 0.0));
     }
-    let method = fetch_batch_method(user_id.clone(), company_id.clone()).await?;
+    let method = fetch_batch_method(__sess_token.clone(), company_id.clone()).await?;
     if method == "manual" {
         return Ok((vec![], 0.0));
     }
@@ -671,6 +681,8 @@ pub async fn batch_restock_statements(
     kind: String,
     ref_expr: String,
 ) -> Result<Vec<String>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_f64};
     use crate::server::guard::require_member;
@@ -717,6 +729,8 @@ pub async fn fetch_batches(
     company_id: String,
     shop_id: String,
 ) -> Result<Vec<Batch>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -737,6 +751,8 @@ pub async fn save_batch_expiry(
     id: String,
     expiry_date: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
@@ -764,6 +780,8 @@ pub async fn save_stocktake(
     items: Vec<(String, f64)>,
     note: String,
 ) -> Result<usize, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::record_key;
@@ -830,6 +848,8 @@ pub async fn transfer_stock(
     qty: f64,
     note: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::batches::{plan_allocation, BatchRef};
     use crate::db::{query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64, sq_opt};

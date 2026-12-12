@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner};
 use crate::components::forms::{CheckboxInput, TextInput};
 use crate::models::FiscalConfig;
@@ -69,6 +69,8 @@ pub async fn load_config(company_id: &str) -> Result<FiscalConfig, ServerFnError
 
 #[server]
 pub async fn fetch_fiscal_config(user_id: String, company_id: String) -> Result<FiscalConfig, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::server::guard::require_member;
     require_member(&user_id, &company_id).await?;
     load_config(&company_id).await
@@ -76,6 +78,8 @@ pub async fn fetch_fiscal_config(user_id: String, company_id: String) -> Result<
 
 #[server]
 async fn save_fiscal_config(user_id: String, company_id: String, config: FiscalConfig) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::models::record_key;
@@ -111,6 +115,8 @@ async fn save_fiscal_config(user_id: String, company_id: String, config: FiscalC
 
 #[server]
 async fn fiscal_status(user_id: String, company_id: String) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::server::guard::require_member;
     use crate::server::zfp::ZfpClient;
 
@@ -126,6 +132,9 @@ async fn fiscal_status(user_id: String, company_id: String) -> Result<String, Se
 
 #[server]
 async fn fiscal_daily_report(user_id: String, company_id: String, zeroing: String) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "fiscal.report", "fiscal", "", &zeroing).await;
     use crate::server::guard::require_permission;
     use crate::server::zfp::ZfpClient;
 
@@ -147,6 +156,9 @@ async fn fiscal_daily_report(user_id: String, company_id: String, zeroing: Strin
 
 #[server]
 pub async fn print_fiscal_receipt(user_id: String, company_id: String, sale_id: String) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "fiscal.print", "sale", &sale_id, "").await;
     print_fiscal_receipt_impl(user_id, company_id, sale_id).await
 }
 
@@ -408,6 +420,8 @@ pub async fn fetch_fiscal_payload(
     company_id: String,
     sale_id: String,
 ) -> Result<crate::models::FiscalPayload, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
     use crate::db_helpers::sq;
     use crate::models::{FiscalPayload, FiscalPayloadLine, FiscalPayloadPayment, Sale, SaleLine};
@@ -481,6 +495,8 @@ pub async fn mark_fiscal_result(
     rcp_num: String,
     error: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -522,7 +538,7 @@ pub fn Fiscal() -> Element {
     let mut mode = use_signal(|| "server".to_string());
     let mut agent_url = use_signal(|| String::new());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let h_user = user_id.clone();

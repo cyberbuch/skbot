@@ -3,6 +3,8 @@ use dioxus::prelude::*;
 
 #[server]
 pub async fn fetch_price_lists(user_id: String, company_id: String) -> Result<Vec<PriceList>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -26,6 +28,8 @@ pub async fn save_price_list(
     markup_pct: f64,
     round_to: f64,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64};
     use crate::models::Product;
@@ -150,6 +154,8 @@ pub async fn set_default_price_list(
     company_id: String,
     id: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -171,6 +177,8 @@ pub async fn delete_price_list(
     company_id: String,
     id: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -205,6 +213,8 @@ pub async fn fetch_price_list_rows(
     company_id: String,
     price_list_id: String,
 ) -> Result<Vec<PriceListRow>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, query};
     use crate::db_helpers::sq;
     use crate::models::Product;
@@ -265,6 +275,8 @@ pub async fn save_price_list_rows(
     price_list_id: String,
     rows: Vec<PriceListRowInput>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::transaction_multi;
     use crate::db_helpers::{sq, sq_f64};
     use crate::server::guard::require_permission;
@@ -305,6 +317,8 @@ pub async fn apply_price_scheme(
     markup_pct: f64,
     round_to: f64,
 ) -> Result<usize, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64};
     use crate::models::Product;
@@ -381,6 +395,8 @@ pub async fn fetch_customer_groups(
     user_id: String,
     company_id: String,
 ) -> Result<Vec<CustomerGroup>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -402,6 +418,8 @@ pub async fn save_customer_group(
     name: String,
     price_list_id: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -435,6 +453,8 @@ pub async fn delete_customer_group(
     company_id: String,
     id: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;

@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::models::{round2, vat_split, CartLine, Product, Sale, SaleLineInput};
 use crate::pages::categories::fetch_categories;
@@ -33,7 +33,7 @@ pub fn Pos() -> Element {
     let mut open_register = use_signal(|| String::new());
     let mut opening_cash = use_signal(|| "0".to_string());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone().unwrap_or_default();
 

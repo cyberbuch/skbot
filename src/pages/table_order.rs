@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::models::{round2, vat_split, CartLine, Product, RestaurantTable, Sale, SaleLine, SaleLineInput};
 use crate::pages::pos::fetch_pos_products;
@@ -10,6 +10,8 @@ async fn fetch_table_context(
     company_id: String,
     table_id: String,
 ) -> Result<(RestaurantTable, Option<Sale>, Vec<SaleLine>), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -50,6 +52,8 @@ async fn save_table_order(
     lines: Vec<SaleLineInput>,
     note: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction};
     use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::server::guard::require_permission;
@@ -175,6 +179,8 @@ async fn settle_table_sale(
     sale_id: String,
     payments: Vec<(String, f64)>,
 ) -> Result<Sale, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction_multi};
     use crate::db_helpers::{sq, sq_f64};
     use crate::models::record_key;
@@ -295,7 +301,7 @@ pub fn TableOrder(id: String) -> Element {
     let mut paying = use_signal(|| false);
     let mut done_sale = use_signal(|| None::<(Sale, f64)>);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let h_user = user_id.clone();

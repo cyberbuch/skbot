@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 async fn fetch_companies(user_id: String) -> Result<Vec<Company>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, query};
     use crate::db_helpers::sq;
 
@@ -45,6 +47,9 @@ async fn save_company(
     email: Option<String>,
     manager_name: Option<String>,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, "", "company.save", "company", "", "").await;
     use crate::db::query;
     use crate::db_helpers::{sq, sq_opt};
     use crate::models::PERMISSIONS;
@@ -120,6 +125,9 @@ async fn save_company(
 
 #[server]
 async fn toggle_company_active(user_id: String, id: String, active: bool) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, "", "company.toggle", "company", &id, &format!("active={}", active)).await;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_super_admin;
@@ -151,7 +159,7 @@ pub fn Companies() -> Element {
     let mut email = use_signal(|| String::new());
     let mut manager_name = use_signal(|| String::new());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let is_super = CURRENT_USER.read().as_ref().map(|u| u.is_super_admin).unwrap_or(false);
 
     let hook_user = user_id.clone();

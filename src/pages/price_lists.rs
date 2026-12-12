@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::{CheckboxInput, SelectInput, TextInput};
 use crate::models::{PriceListRow, PriceListRowInput};
@@ -41,7 +41,7 @@ pub fn PriceLists() -> Element {
     let mut price_rows = use_signal(|| Vec::<PriceListRow>::new());
     let mut saving_prices = use_signal(|| false);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 
     let h_user = user_id.clone();

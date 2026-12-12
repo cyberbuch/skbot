@@ -6,6 +6,8 @@ use dioxus::prelude::*;
 
 #[server]
 async fn fetch_users(user_id: String) -> Result<Vec<User>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::server::guard::require_super_admin;
 
@@ -23,6 +25,9 @@ async fn create_user(
     password: String,
     is_super_admin: bool,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, "", "user.create", "user", "", "").await;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_super_admin;
@@ -54,6 +59,9 @@ async fn create_user(
 
 #[server]
 async fn toggle_user_active(user_id: String, id: String, active: bool) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, "", "user.toggle", "user", &id, &format!("active={}", active)).await;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_super_admin;
@@ -67,6 +75,8 @@ async fn toggle_user_active(user_id: String, id: String, active: bool) -> Result
 
 #[server]
 async fn fetch_memberships(user_id: String, company_id: String) -> Result<Vec<Membership>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -87,6 +97,9 @@ async fn add_membership(
     email: String,
     role_id: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "membership.add", "user_company_role", "", "").await;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -134,6 +147,8 @@ async fn set_membership_role(
     membership_id: String,
     role_id: String,
 ) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -152,6 +167,9 @@ async fn set_membership_role(
 
 #[server]
 async fn remove_membership(user_id: String, company_id: String, membership_id: String) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(&user_id, &company_id, "membership.remove", "user_company_role", "", "").await;
     use crate::db::query;
     use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
@@ -165,6 +183,8 @@ async fn remove_membership(user_id: String, company_id: String, membership_id: S
 
 #[server]
 async fn fetch_roles_min(user_id: String, company_id: String) -> Result<Vec<Role>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
     use crate::db_helpers::sq;
     use crate::server::guard::require_member;
@@ -193,7 +213,7 @@ pub fn Users() -> Element {
     let mut member_email = use_signal(|| String::new());
     let member_role = use_signal(|| String::new());
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let is_super = CURRENT_USER.read().as_ref().map(|u| u.is_super_admin).unwrap_or(false);
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
 

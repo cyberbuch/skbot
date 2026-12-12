@@ -1,4 +1,4 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card};
 use crate::models::{round2, PurchaseLineInput, Supplier};
 use crate::pages::purchases::{find_product_by_barcode, receive_purchase, save_purchase};
@@ -36,7 +36,7 @@ pub fn Receive() -> Element {
     let mut last_code = use_signal(|| (String::new(), 0.0f64));
     let mut saving = use_signal(|| false);
 
-    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone().unwrap_or_default();
 

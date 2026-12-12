@@ -1,8 +1,8 @@
-use crate::models::User;
+use crate::models::{LoginResult, User};
 use dioxus::prelude::*;
 
 #[server]
-async fn login_user(email: String, password: String) -> Result<User, ServerFnError> {
+async fn login_user(email: String, password: String) -> Result<LoginResult, ServerFnError> {
     use crate::db::query;
     use crate::db_helpers::sq;
 
@@ -22,6 +22,7 @@ async fn login_user(email: String, password: String) -> Result<User, ServerFnErr
         .ok_or_else(|| ServerFnError::new("Грешен имейл или парола."))?;
 
     if !user.is_active {
+        crate::server::audit::log("", "", "login_failed", "user", &email, "деактивиран акаунт").await;
         return Err(ServerFnError::new("Акаунтът е деактивиран."));
     }
 
@@ -29,10 +30,43 @@ async fn login_user(email: String, password: String) -> Result<User, ServerFnErr
         .map_err(|e| ServerFnError::new(format!("Hash error: {}", e)))?;
 
     if !valid {
+        crate::server::audit::log("", "", "login_failed", "user", &email, "грешна парола").await;
         return Err(ServerFnError::new("Грешен имейл или парола."));
     }
 
-    Ok(user)
+    let uid = user.id.clone().unwrap_or_default();
+    let token = crate::server::session::issue(&uid).await?;
+    crate::server::audit::log(&uid, "", "login", "user", &uid, &email).await;
+
+    Ok(LoginResult { user, token })
+}
+
+/// Validate a session token and return the owning user (app start / page reload).
+#[server]
+pub async fn resume_session(token: String) -> Result<User, ServerFnError> {
+    use crate::db::query;
+    use crate::db_helpers::sq;
+
+    let user_id = crate::server::session::require_session(&token).await?;
+    let results = query(&format!(
+        "SELECT * FROM ONLY type::thing({})",
+        sq(&user_id)
+    ))
+    .await
+    .map_err(ServerFnError::new)?;
+    let user_val = results
+        .first()
+        .ok_or_else(|| ServerFnError::new("Потребителят не е намерен."))?;
+    serde_json::from_value(user_val.clone()).map_err(|e| ServerFnError::new(format!("Parse error: {}", e)))
+}
+
+/// Revoke the session token (logout).
+#[server]
+pub async fn logout_user(token: String) -> Result<(), ServerFnError> {
+    let user_id = crate::server::session::require_session(&token).await.unwrap_or_default();
+    crate::server::session::revoke(&token).await?;
+    crate::server::audit::log(&user_id, "", "logout", "session", &token[..8.min(token.len())], "").await;
+    Ok(())
 }
 
 #[component]
@@ -57,9 +91,10 @@ pub fn Login() -> Element {
 
         spawn(async move {
             match login_user(email_val, password_val).await {
-                Ok(user) => {
+                Ok(result) => {
                     loading.set(false);
-                    *crate::auth::CURRENT_USER.write() = Some(user);
+                    *crate::auth::SESSION_TOKEN.write() = Some(result.token);
+                    *crate::auth::CURRENT_USER.write() = Some(result.user);
                     nav.push("/");
                 }
                 Err(e) => {
