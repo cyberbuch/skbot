@@ -1,100 +1,107 @@
-# botyaga — счетоводна програма
+# SK POS — Multi-Tenant Point of Sale
 
-**botyaga** е самостоятелна счетоводна програма: JSON API на
-**Elixir + Phoenix + Ecto + PostgreSQL** и интерфейс на **Next.js 16**.
-Покрива целия счетоводен цикъл — фирми и обекти, сметкоплан, фактури,
-дневник, счетоводни периоди, ДДС, банки, дълготрайни активи, склад,
-производство, дивиденти, справки, финансови отчети с формули, SAF-T XML,
-печат (PDF/DOCX/ODT/XLSX/ODS), UBL 2.1 експорт и вход, курсове на ЕЦБ,
-VIES, адреси и OCR, одитна следа, интегритет на базата и S3 бекъп.
+Multi-tenant POS for the Bulgarian market (EUR, VAT 20/9/0), covering retail
+and restaurant workflows. Built with **Dioxus 0.7 fullstack (Rust)** and
+**SurrealDB**, mirroring the `su-doxius` architecture. Functional reference:
+Posnic (`secret/POS`, feature reference only). Fiscal integration: **Tremol
+ZFP** via ZFPLabServer DirectAPI (`secret/ZFP_SDK_BG_2608251115`).
 
-> **Статус: продуктът е завършен. 245 теста зелени** (проверено на 2026-11-16).
-> Работят вход, профил, 2FA, фирми, обекти, собственици, майки, серии,
-> членства, табло, настройки, gate, сметкоплан, контрагенти, стоки,
-> номенклатури, КН8, фактури, осчетоводяване в транзакция, ръчен дневник,
-> периоди, начални салда, приключване, одит, ДДС, банки, ДМА, склад
-> (WAC/FIFO/LIFO), производство, вътрешни протоколи, дивиденти, справки,
-> финансови отчети, SAF-T XML (месечен/годишен/при поискване), печат, UBL,
-> ЕЦБ курсове, VIES, адреси и OCR (Mistral), db-check и S3 бекъп.
+See [PLAN.md](PLAN.md) for the full scope and phase status.
 
-## Документация
+## Modules
 
-Подробната документация е в [`docs/`](docs/):
+- **Tenancy**: companies (ЕИК/ДДС № with checksum validation + VIES lookup),
+  shop groups (chains/regions), shops, registers, users, per-company roles
+  & permissions. Hierarchy: company → group → shop → register → shift.
+- **Catalog**: categories, units, products (barcode, VAT, gross prices),
+  customers, suppliers. **Price lists**: multiple named lists per company, one
+  default for the POS, assignable to a customer group or an individual
+  customer; per-list prices and customer groups.
+- **Selling**: POS screen (barcode/search, cart, discounts, held bills,
+  cash/card payments, change), sales list, returns, **receipt edit and
+  annulment** (stock adjusted by delta, no new fiscal doc), 80mm receipts.
+- **Shifts**: open/close, cash in/out, X/Z reports.
+- **Payments**: outstanding customer documents, per-customer balances, partial
+  payments, **group payments** across several documents of one customer and
+  **customer advances** applied to documents; due dates and overdue tracking;
+  supplier payments for received purchases. Cash receipts outside the current
+  shift feed the shift cash book (X/Z). Methods: cash, card, bank, voucher.
+- **AI scan**: turn a photo, PDF or UBL XML of a purchase invoice into a draft
+  delivery (Mistral OCR + chat); the supplier is resolved by EIK/name or via VIES,
+  and recognised descriptions bind to products (self-learning). API key in Settings.
+- **Purchases**: manual scanner/phone receiving and editable drafts; lines can
+  be received in packages (second unit coefficient) — stock is added in base
+  units.
+- **Documents**: manual issue of sales, invoices, credit/debit notes (not only
+  from the POS), **proforma** (draft — no stock movement, not a tax document,
+  copyable to an invoice), per-document **currency + exchange rate** and **tax
+  event date (VAT date)**.
+- **Bank accounts**: several per company (IBAN/BIC, one default), chosen for
+  bank payments; shown on the A4 invoice.
+- **UBL XML**: invoice/credit-note export (OASIS UBL 2.1 / Peppol BIS) for
+  import into the accounting program.
+- **Inventory**: per-shop stock, adjustments with reason, movement log.
+- **Restaurant**: tables/zones, table orders, kitchen order tickets (KOT),
+  kitchen display (new → preparing → ready → served).
+- **Reports**: sales/profit/VAT summaries, by product/cashier/payment,
+  CSV/ODS export and print-to-PDF; **ДДС (НАП)** sales journal + declaration
+  summary (PDF/ODS); expenses.
+- **Fiscal (Tremol)**: ZFPLabServer connection settings, device status,
+  fiscal receipt printing, **B2B fiscal invoices** (Наредба Н-18) and **storno
+  receipts for returns** (Наредба Н-18 чл. 31), X/Z device reports, service
+  cash amounts.
 
-- [architecture.md](docs/architecture.md) — стек, слоеве, модули, принципи
-- [api.md](docs/api.md) — конвенции и пълен списък на API пътищата
-- [data.md](docs/data.md) — таблици, ключове, настройки
-- [accounting.md](docs/accounting.md) — фирми, сметкоплан, фактури, дневник, периоди
-- [vat-banking.md](docs/vat-banking.md) — ДДС, банки, ДМА
-- [stock-production.md](docs/stock-production.md) — склад, производство, дивиденти
-- [reports-saft.md](docs/reports-saft.md) — справки, финансови отчети, SAF-T, одит
-- [printing-ubl.md](docs/printing-ubl.md) — печат, UBL, курсове, VIES, OCR
-- [frontend.md](docs/frontend.md) — интерфейс
-- [deployment.md](docs/deployment.md) — стек, release, CI, бекъп, променливи
+## Run
 
-## Стек
-
-| Слой | Технология |
-|------|------------|
-| Backend | Elixir + Phoenix (JSON API), Ecto |
-| База | PostgreSQL |
-| Frontend | Next.js 16 |
-| Автентикация | JWT HS256, argon2id, TOTP 2FA |
-| Печат | Chromium sidecar (Gotenberg) за PDF; DOCX/ODT/XLSX/ODS нативно |
-| Деплой | release, билднат в CI → tarball на VPS, без toolchain на сървъра |
-
-## Портове
-
-| Услуга | Адрес |
-|--------|-------|
-| API (Phoenix) | `127.0.0.1:8093` |
-| Интерфейс (Next.js) | `127.0.0.1:3021` |
-| PostgreSQL | `127.0.0.1:5433` |
-| Печат sidecar | `127.0.0.1:8094` |
-
-## Стартиране локално
-
-```bash
-docker compose -f deploy/docker-compose.yml up -d --build   # пълен стек
-```
-
-Или само базата и backend:
+### Local development
 
 ```bash
-docker compose -f deploy/docker-compose.yml up -d postgres   # PostgreSQL на 127.0.0.1:5433
-mix setup                                                     # deps, база, миграции, seeds
-mix phx.server                                                # API на http://127.0.0.1:8093
-cd frontend && npm install && npm run dev                     # интерфейс на :3021
+./start.sh        # SurrealDB (127.0.0.1:8000) + dx serve → http://localhost:8080
+./stop.sh
 ```
 
-При първи старт с празна база се създава `superadmin` с еднократна парола в
-лога. За парола по избор задай `BOTYAGA_SUPERADMIN_PASSWORD` преди първия
-старт. Готовност: `GET /ready` → `{"status":"ok","database":"up"}`.
+### Containers (web deployment)
 
-Проверка: `mix precommit` (формат, компилация без предупреждения, тестове) и
-`./scripts/filesize.sh` (мек gate 400 реда, твърд 600).
+```bash
+docker compose up -d --build    # skpos → http://localhost:8090, SurrealDB volume
+docker compose logs -f skpos
+```
 
-## Променливи
+Requires: Rust toolchain, `dx` (Dioxus CLI 0.7), `surreal` 2.x for local dev;
+Docker + compose for containers. Migrations run automatically at server start.
+Default login (seeded on first start): **admin@skpos.bg / admin** — change it
+immediately.
 
-| Променлива | По подразбиране |
-|------------|-----------------|
-| `BOTYAGA_JWT_SECRET` | няма — при първи старт се генерира и се пази в `settings` под `auth.jwt_secret` |
-| `BOTYAGA_SUPERADMIN_PASSWORD` | няма — при празна база се генерира еднократна парола в лога |
-| `BOTYAGA_DB_HOST` / `_PORT` / `_NAME` | `127.0.0.1` / `5433` / `botyaga_dev` |
-| `PORT` | `8093` |
+### Fiscal device (Tremol ZFP)
 
-Пълният списък — в [deployment.md](docs/deployment.md).
+Two modes (per company, „Фискално (Tremol)“ page):
 
-## Принципи
+- **server** — the app server reaches ZFPLabServer directly (local deployment).
+- **agent** — web deployment: the browser on the till talks to the local
+  **fiscal-agent**, which bridges to ZFPLabServer next to the device.
 
-- Базова валута **EUR**. Черно сторно: отрицателен знак, без обръщане на
-  дебит и кредит. Сумите в JSON са низове (2 знака за пари, 4 за количество).
-- `company_id` дели данните по фирма; чужд ред е 404.
-- Всяка заявка минава през gate: без валиден токен няма достъп извън
-  шестте публични входни пътя.
-- Модулите се делят с header-и; gate 400 реда (мек) / 600 (твърд).
-- Хранилището не съдържа лични данни и тайни. Демо данните са измислени.
+On the till machine:
 
-## Лиценз
+1. Install **ZFPLabServer** (Windows/Linux, from tremol.bg) — port 4444.
+2. Run the fiscal agent (scoped to one company):
 
-[BSD-3-Clause](LICENSE).
+```bash
+FISCAL_COMPANY_ID="company:<id from SK POS>" \
+ALLOWED_ORIGINS="https://your-pos.example.com" \
+./target/release/fiscal-agent        # listens on 127.0.0.1:4445
+```
+
+3. In SK POS: „Фискално (Tremol)“ → mode „agent“, agent URL, operator,
+   VAT group letters (Б=20%, В=9%, А=0%), URN prefix → enable.
+
+For development without hardware:
+
+```bash
+python3 scripts/mock_zfp_server.py   # mock ZFPLabServer on 127.0.0.1:4444
+```
+
+## Tests
+
+```bash
+cargo test --features server   # ЕИК/ДДС validation, SQL escaping, ZFP protocol
+```

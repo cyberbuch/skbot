@@ -1,0 +1,12 @@
+[application]
+name = "skbot"
+default_platform = "fullstack"
+out_dir = "dist"
+asset_dir = "assets"
+
+[web.app]
+title = "SK POS"
+
+[web.watcher]
+reload_html = true
+watch_path = ["src", "assets"]

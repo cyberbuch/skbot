@@ -1,37 +1,38 @@
-# Multi-stage build на Elixir release (същият образ като CI: elixir:1.18-otp-27).
-FROM elixir:1.18-otp-27 AS build
+# syntax=docker/dockerfile:1
 
-ENV MIX_ENV=prod
-WORKDIR /app
+# ---- Build stage: Dioxus fullstack (server binary + WASM client) ----
+# trixie: the prebuilt dx binary requires glibc >= 2.38
+FROM rust:1-trixie AS builder
 
-RUN mix local.hex --force && mix local.rebar --force
+RUN rustup target add wasm32-unknown-unknown
 
-COPY mix.exs mix.lock ./
-RUN mix deps.get --only prod
+# Prebuilt Dioxus CLI (matches local dx 0.7.3)
+ADD https://github.com/DioxusLabs/dioxus/releases/download/v0.7.3/dx-x86_64-unknown-linux-gnu.tar.gz /tmp/dx.tar.gz
+RUN tar -xzf /tmp/dx.tar.gz -C /tmp \
+    && find /tmp -maxdepth 3 -name dx -type f -exec install -m 0755 {} /usr/local/bin/dx \; \
+    && dx --version
 
-COPY config config
-COPY lib lib
-COPY priv priv
-RUN mix compile && mix release
+WORKDIR /build
+COPY . .
+RUN dx build --release
 
-# Тънък runtime: само OTP release-ът + системните библиотеки за NIF-овете.
-FROM debian:bookworm-slim AS app
+# ---- Runtime stage ----
+FROM debian:trixie-slim AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssl libstdc++6 libgcc-s1 libncurses6 ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY --from=build /app/_build/prod/rel/botyaga ./
-COPY deploy/entrypoint.sh /app/entrypoint.sh
-RUN chmod +x /app/entrypoint.sh
+# dx output: server binary + public/ (WASM client assets)
+COPY --from=builder /build/target/dx/skbot/release/web/ ./
+# db::init() runs migrations from ./migrations at startup
+COPY migrations/ ./migrations/
 
-ENV HOME=/app \
-    PORT=8093 \
-    MIX_ENV=prod \
-    LANG=C.UTF-8 \
-    ELIXIR_ERL_OPTIONS="+fnu"
+ENV IP=0.0.0.0 PORT=8080
+EXPOSE 8080
 
-EXPOSE 8093
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+    CMD curl -fsS http://127.0.0.1:8080/ || exit 1
 
-CMD ["/app/entrypoint.sh"]
+CMD ["./skbot"]

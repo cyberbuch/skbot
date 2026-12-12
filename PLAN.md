@@ -1,437 +1,420 @@
-# PLAN — миграция на ytbuch към Elixir/Phoenix/Ecto/PostgreSQL
+# SK POS — Full-Scope Plan (Multi-Tenant Point of Sale)
 
-> **Към 2026-11-16: botyaga е самостоятелен продукт.** Този документ е
-> исторически план на миграцията. Актуалната документация на продукта е в
-> [`docs/`](docs/), а не тук.
+Multi-tenant POS for the Bulgarian market (EUR, VAT 20/9/0), covering both
+**retail** and **restaurant** workflows. Architecture mirrors `su-doxius`:
+**Dioxus 0.7 fullstack (Rust) + SurrealDB** over HTTP, server functions,
+page-per-module structure. Functional reference: Posnic (`secret/POS`,
+AGPL — used as a feature reference only, no code copied).
 
-Към 2026-11-15. Изходно приложение: `../ytbuch` (Rust/Axum 0.8, YottaDB r2.06
-през Octo 1.1.0, Next.js 16). Цел: `botyaga` — същото приложение, същият API
-контракт, същият фронтенд, нова база и нов backend.
+## Stack
 
-## 0. Статус към 2026-11-16
+| Layer | Technology |
+|-------|-----------|
+| Frontend | Dioxus 0.7 (fullstack, router) |
+| Backend | Dioxus server functions |
+| Database | SurrealDB 2.x (HTTP `/sql`, port 8000) |
+| Auth | bcrypt password hashes, global users + per-company memberships |
+| Serialization | serde / serde_json |
+| Money | f64, rounded to 2 decimals; prices VAT-inclusive (retail convention) |
 
-**Готово и проверено:**
-
-- **Фаза 0** — скелет на Phoenix API, CI (`.gitlab-ci.yml`), `mix release`, docker
-  compose с PostgreSQL на `5433`, filesize gate 400/600. Release-ът се деплойва
-  локално и отговаря на `:8093`.
-- **Фаза 1** — `Accounts` (JWT HS256, argon2id + наследен sha256, TOTP/QR/резервни
-  кодове, сесийна версия), `Access` (роли, членства, права, gate по маршрут),
-  `Companies` (фирми, активна фирма, обекти, собственици, майки, серии,
-  настройки, табло), `Settings`, rate limit (ETS: 300/20 и 30/2, заключване след
-  10 опита за 15 минути), публична регистрация и забравена парола. 36 теста
-  зелени; жив smoke: регистрация → вход → `/v1/me` → фирма → серии → 2FA
-  (вход с резервен код, повторно ползване отхвърлено).
-
-- **Фаза 2** — `Catalog`: сметкоплан CRUD и `POST /v1/accounts/seed-saft`
-  (повторен seed не дублира), контрагенти (изведен ЕИК от ДДС, `999…` за чужди
-  и еднократни, дубликат по ЕИК/ДДС, нормализация на област и адрес), стоки
-  (авто-код, услуга нулира склада, вид `10` попълва 302/706/601, автоматично
-  изписване), 12-те номенклатури, `/v1/units`, КН8 каталог (9800+ позиции) с
-  търсене по синоними и локално предложение `POST /v1/products/cn8-suggest`.
-  56 теста зелени; жив smoke на всички пътища.
-
-- **Фаза 3 (ядро)** — `Invoicing`: чернови с номер от серията, входящ дубликат,
-  кредитно известие с оригинал и черно сторно (минус върху същите Дт/Кт),
-  проформа, митническа декларация; `Invoicing.Post`: продажба Дт 411/Кт приходна/
-  Кт 4532, покупка Дт складова/Дт 4531/Кт 401, протокол по чл. 117 и митнически
-  запис — **всичко в една транзакция**; отпост, групови пост/отпост/триене.
-  `Journal`: ръчни статии с проверка за баланс, редакция и триене (само `manual`
-  и `closing`). `Periods`: 12 месеца, затваряне/отваряне, затворен месец спира
-  поста. `Audit`: одитна следа с потребител, време и снимки. `Dec` и `Money` —
-  същата аритметика като ytbuch (мащаб 1e6, стотинки, закръгляне). 77 теста.
-
-- **Фаза 3 (завършена)** — към ядрото: начални салда (`/v1/opening-balances`)
-  със страна по НСС и аналитичности, приключвателни операции
-  (`/v1/closing-operations/preview|run`) с `closing_map` и най-дълъг префикс,
-  протокол по чл. 117 (`issue-protocol`) и митническа декларация
-  (`issue-customs`). 91 теста.
-
-- **Фаза 4** — ДДС: дневници покупки/продажби от записите в дневника (ставките
-  от редовете на фактурата), клетки 01-01…01-82, ръчни клетки (`PUT /v1/vat/manual`),
-  ВОД/тристранни/услуги по чл. 21 към VIES, експорт `DEKLAR.TXT`/`POKUPKI.TXT`/
-  `PRODAGBI.TXT`/`VIES_YYYYMM.TXT` в Windows-1251 с фиксирана ширина и CRLF,
-  `PPDDS_YYYYMM.zip` без компресия, каталог VATEX (`/v1/vat-exemptions`).
-  Протокол 117 влиза в двата дневника и се нулира; кредитните обръщат знака
-  веднъж. 107 теста.
-
-- **Фаза 5** — банки и ДМА. Банкови сметки (IBAN дубликат, GL/буфер сметки);
-  импорт на извлечения CSV, MT940, PostBank/UniCredit/OBB XML и ISO camt.053
-  с разпознаване на формата и дубликати по референция; автоматичен запис
-  Дт ГЛ/Кт буфер; ръчно осчетоводяване и разнасяне; правила с ключови думи
-  (кирилица→латиница), приоритет и шаблони; автоматично разнасяне с преглед.
-  ДМА: категории, активи, амортизация (Дт 603/Кт 241, линейна/намаляваща),
-  събития (преоценка, местене, консервация, отписване). 127 теста.
-
-- **Фаза 6** — склад, производство, дивиденти. Наличност от документите по
-  дата (WAC/FIFO/LIFO по партиди), правила за изписване, месечно изписване на
-  себестойност, наличност по обект, справка. Рецепти и поръчки за производство
-  (скалиране с фира, потвърждение със себестойност от преизчислението). Ръчно
-  изписване на материали (МИ-{id}) и вътрешни протоколи (трансфер на стоки и
-  ДМА между обекти). Дивиденти по процент на собствениците с 5% данък и
-  плащане. Преизчислението се вика след пост/отпост/триене на фактура и при
-  потвърждение на поръчка/изписване/протокол. 139 теста.
-
-- **Фаза 7** — справки и финансови отчети. `Reports.Data` зарежда дневника и
-  началните салда (крайно салдо = начално + оборот, без нетиране; контрагентът
-  се филтрира по записа). Оборотна ведомост (шест колони, и по контрагент),
-  главна книга с текущо салдо, хронологичен журнал с FIFO двойки, главна книга
-  по кореспонденции (водещ дебит/кредит), складова справка (`kind=stock`).
-  Финансови отчети по формули: баланс, ОПР, паричен поток, собствен капитал —
-  каталог по СС 1/СС 7 (`Reports.Nom`) и стандартни формули; парсер на формули
-  (`304Д`, `50*ОД`, `702Д/304К`, `@pl.e.5a`) с итеративно resolving на препратки
-  и сборове на групи. `FsFormulas`: `/v1/fs/lines`, `/v1/fs/formulas`
-  GET/PUT, `defaults`, `validate`, `clear`. 160 теста.
-
-- **Фаза 8** — SAF-T XML по BG_SAFT_Schema V1.0.1 (`GET /v1/saft/export`):
-  месечен (сметкоплан, дневник с FIFO кореспонденции, клиенти/доставчици,
-  фактури продажби/покупки, плащания, данъчна таблица, продукти), годишен
-  (ДМА с счетоводна и данъчна оценка, придобивания) и при поискване (наличност
-  и стокови движения от фактури/производство/изписвания/протоколи, с дати от-до
-  и начална/крайна наличност от преизчислението). Заглавка с Ownership
-  (действителни собственици и крайни майки), контакт, IBAN, област BG-01…BG-28.
-  `Saft.Mappings`: Дт/Кт кореспонденции към тип движение (`/v1/saft/movement-mappings`
-  GET/POST, `defaults`, PATCH/DELETE) за stock/asset/cash. 174 теста.
-
-- **Фаза 9** — печат, UBL, външни услуги. `Printing`: block-ове → HTML5, PDF през
-  Chromium sidecar (Gotenberg + DejaVu), DOCX/ODT нативно (`:zip` + XML), сума
-  словом (`Words`), печат на фактура и вътрешен протокол. `Printing.Sheet`:
-  XLSX/ODS от grid (числови клетки, `bg` формат) — отключва `/v1/reports/export`.
-  `Ubl`: UBL 2.1 / Peppol BIS 3.0 експорт (CreditNote 381, проформа 325,
-  TaxCurrencyCode) и вход (`Ubl.Parser` streaming → чернова, `Ubl.Import` с
-  абсорбиране на ДДС). `Pnmap`: product_name_mappings + центово абсорбиране без
-  rounding drift. `Rates`: ЕЦБ daily/90d импорт, as-of и кръстосан курс.
-  `Vies`: REST справка + нов контрагент. `Addr`: локално разбиване на адрес +
-  Mistral (ключ в настройките на фирмата). `Scan`: Mistral OCR → чернова.
-  Външните HTTP услуги са с код + фикстури; реалните извиквания с ключове се
-  конфигурират от потребителя. 229 теста.
-
-- **Фаза 10** — админ, архив, одит. `Audit.index` с филтри (entity_type/id,
-  action, user, from/to, changed_only, q) + `entity_history`; `/v1/audit-logs`
-  и `/v1/audit-logs/:type/:id`. `DbCheck.integrity` (връзка, таблици, сираци по
-  фирма/документ, баланс дебит=кредит) — `/v1/system-settings/db-check`.
-  `S3.Sign` (SigV4, без aws-sdk) + `S3` (path-style list/put/delete) + `Backup`
-  (`pg_dump` → gzip → S3, `ytbuch_backup_*.sql.gz`); s3-test/s3-backup/
-  s3-backups/s3-delete (супер админ). Строг шаблон за имената на архивите.
-  242 теста.
-
-**Отклонения от плана, с причина:**
-
-- **Няма външни ключове.** ytbuch трие само реда на фирмата или потребителя и
-  оставя свързаните редове; FK с `on_delete` би променил това видимио за API-то.
-  Бяха планирани за фаза 11 след импорт, но миграцията е отменена (dev/test) —
-  връзките ги пази приложението, както в ytbuch.
-- **`invoices`, `invoice_lines` и `accounts` са създадени още във фаза 1** —
-  серията изчислява следващия номер от изходящите фактури, а `POST /v1/companies`
-  сее сметкоплана. Ендпойнтите идват във фази 2 и 3.
-- **Каталогът на НАП е пренесен** (`priv/catalog/saft_noms.json`), за да не
-  връща `POST /v1/companies` лъжливо `saft_accounts_seeded: 0`.
-- **Rate limit е в ETS**, не в Hammer — същите лимити, без допълнителна зависимост.
-- **Парите на стоките остават низове** (`price`, `cost_price`, `vat_rate`,
-  `stock_quantity`) — API-то връща подаденото, както ytbuch. `numeric` идва с
-  фактурите във фаза 3.
-- **КН8 предложението е само локално** (`source: "catalog"`); Mistral
-  класификацията идва във фаза 9, както е по план.
-- **Seed-ът не пипа `is_currency`** на сметките от каталога — също като ytbuch;
-  флагът се смята при ръчен запис (4xx/5xx).
-- **Поправен бъг в gate-а на ytbuch:** оригиналът не картографира
-  `closing-operations` и връща 404 за приключването. Тук ключът е `periods`
-  (както `accounting-periods`), за да работи функцията.
-- **Складовото преизчисление след пост/отпост/триене** идва с фаза 6; дотогава
-  постът не пипа наличностите (те още не съществуват).
-- **Търсенето в VATEX е с ASCII case-fold** — както в ytbuch (`ascii_lower`);
-  кирилица с различен регистър не съвпада. Това е ограничение на оригинала.
-- **`exchange_rates` и `Rates.cross_rate` са създадени във фаза 5** (трябват за
-  валутните редове при осчетоводяване на банка); импортът от ЕЦБ идва във фаза 9.
-- **Експортът на файлове за справките (`/v1/reports/export`)** влезе с фаза 9:
-  XLSX/ODS нативно (`Printing.Sheet`), PDF през Chromium sidecar. `bg=1` форматът
-  на числата е в ODS/XLSX стилoвете.
-- **PDF печатът е през Chromium sidecar (Gotenberg)**, не вграден в Elixir —
-  кирилица и таблици 1:1 с HTML/CSS на ytbuch. DOCX/ODT/XLSX/ODS са нативни
-  (`:zip` + XML). Без `BOTYAGA_PRINT_URL` PDF връща 503; офис файловете работят
-  без sidecar. DejaVu шрифтът е в образа на sidecar-а (`deploy/print/Dockerfile`).
-- **SAF-T снимката се зарежда по фирма** още при четене (филтър `company_id`),
-  вместо всички редове + филтър в builder-ите като ytbuch. Резултатът е същият
-  XML; по-малко памет и заявки при много фирми.
-- **Външните HTTP услуги (ЕЦБ, VIES, Mistral) са покрити с код + фикстури**, не с
-  живи мрежови извиквания в тестовете (хостът блокира мрежа/ключове). Парсерите
-  (ECB cubes, VIES JSON, OCR pages, UBL) и локалният адрес се тестват изцяло;
-  реалните заявки се конфигурират от потребителя (Mistral ключът е в настройките
-  на фирмата, както в ytbuch). PDF рендерът се проверява със стартиран sidecar.
-- **S3 е с ръчен SigV4 клиент (`S3.Sign` + `Req`), не ExAws** — същият path-style
-  контракт и `ytbuch_backup_*.sql.gz` формат, без нова зависимост (както rate
-  limit-а е в ETS, не Hammer). Подписът се тества с фиксирани входове; живите
-  заявки искат bucket/ключове в настройките.
-- **Бекъпът е `pg_dump` → gzip**, не логически INSERT като Octo dump-а на ytbuch
-  (Postgres има pg_dump). Няма MUPIP архив (YottaDB-специфично) — pg_dump покрива
-  цялата база. `pg_dump` трябва да е инсталиран на VPS-а (postgres клиент).
-
-**Проектът е завършен (фази 0–10).** Фаза 11 (миграция на данни + cutover) е
-отменена — всичко е dev/test, няма импорт от ytbuch. 242 теста зелени.
-
-## 1. Мотив — честен одит
-
-Заявеният мотив: „по-лесно се ъпдейтва на VPS, не иска дълга компилация“.
-
-**Това е слаб аргумент за миграция.** Elixir също се компилира (`mix release`
-за приложение от този мащаб също отнема минути). Решението на проблема с
-ъпдейта е **билд в CI + готов артефакт на VPS** — и то работи еднакво добре
-за сегашния Rust бинар (единичен статичен файл, дори по-лесен за деплой).
-Ако мотивът беше само деплоят, миграцията не си струва риска.
-
-**Силният аргумент е базата.** Octo на този контейнер няма:
-
-- транзакционни записи (`INSERT`/`UPDATE` в транзакция гърмят) — постът на
-  фактура е поредица от заявки и прекъсване оставя частичен запис;
-- индекси, външни ключове, `SERIAL`, `ALTER TABLE`, `TIMESTAMPTZ`;
-- разширен Postgres протокол — всичко е simple query с ръчно екраниране.
-
-Целият код е деформиран около тези липси: `*_extra` таблици вместо колони,
-`MAX(id)+1` вместо identity, ръчно триене на частични записи, никакъв
-интегритет освен приложението. PostgreSQL + Ecto премахва тези деформации и
-прави атомния пост възможен. Това е реалната печалба; деплоят е страничен
-ефект, който се решава с CI независимо от езика.
-
-Изводът: миграцията се прави заради интегритета на счетоводните данни и
-поддръжката, не заради „без компилация“. Компилация остава — просто не на VPS.
-
-## 2. Решения
-
-| # | Решение | Избор | Алтернативи (отхвърлени) |
-|---|---------|-------|--------------------------|
-| 1 | Обхват | Същото приложение: `/v1` контрактът и Next.js фронтендът се запазват 1:1 | LiveView пренаписване на UI — двоен обхват, нов риск, няма полза за потребителя |
-| 2 | Phoenix режим | JSON API без LiveView, без asset pipeline на Phoenix | `--live` — излишен, фронтендът е Next.js |
-| 3 | Frontend | Копие на `ytbuch/frontend` без промени (само `YTBUCH_API_PROXY` сочи новия порт) | Пренаписване — виж т. 1 |
-| 4 | Пари в базата | `numeric` (пари 2 знака, количество 4, вътрешен мащаб 6 за склада); в JSON остават низове | VARCHAR като в Octo — губи се смисълът на Postgres; float — никога за пари |
-| 5 | Идентификатори | `bigserial`/identity; при импорт на данни старите `id` се запазват | `MAX(id)+1` — race condition, в Postgres е безсмислено |
-| 6 | Схема | `*_extra` таблиците се сливат в основните (`user_login`→`users`, `counterpart_extra`→`counterparts`, `invoice_extra`→`invoices`, `invoice_line_extra`→`invoice_lines`). API формата не се променя | Запазване на extra таблиците — вече няма причина за тях |
-| 7 | Интегритет | FK + индекси + уникални ограничения (ЕИК, номер сметка във фирма, IBAN във фирма); `company_id` навсякъде | Само приложението пази връзките — както досега, но вече без оправдание |
-| 8 | Транзакции | `Ecto.Multi` за пост/отпост/триене на фактура, складово преизчисление, производствена поръчка, амортизация. Компенсаторното триене на частични записи отпада | Ръчна компенсация като в Rust — вече не е нужна |
-| 9 | Автентикация | Същият JWT HS256 (7 дни, `ver` сесийна версия, `mfa` claim), argon2id през `argon2_elixir`, наследените sha256 хешове се мигрират при вход както досега | Нова auth схема — чупи фронтенда и сесиите |
-| 10 | Печат | PDF: HTML шаблон → headless Chromium (страничен контейнер `print`). DOCX/ODT: нативен Elixir (`:zip` + XML шаблони, DejaVu шрифтът в release-а) | Rust print sidecar — връща Rust в стека; чист Elixir PDF (pdfbox-подобен) — незрял за кирилица и таблици |
-| 11 | Външни услуги | Finch/Req (ЕЦБ, VIES, Mistral), Swoosh (SMTP), ExAws (S3, path-style) | — |
-| 12 | Windows-1251 | `codepagex` за ДДС файловете; ZIP без компресия през `:zip` | — |
-| 13 | Rate limit | Per-user кош зад JWT (300 накуп / 20 на сек), по-строг IP кош за вход/регистрация (30 / 2 на сек) — както в `rate_limit.rs` | IP-only — зад проксито всички са един адрес |
-| 14 | Деплой | CI билдва `mix release` tarball + Next.js build; VPS получава артефакти и рестартира. Erlang runtime е в release-а, Node само за Next контейнера | Компилация на VPS — точно това избягваме |
-| 15 | Име/портове | `botyaga`, API 8093, UI 3021, PG 5433 — успоредно с ytbuch до cutover | Същите портове — не могат да вървят едновременно за сравнение |
-
-Версиите (Elixir/OTP/Phoenix/Ecto) се сверяват с актуалната документация при
-генерирането на скелета — не се фиксира по памет.
-
-## 3. Карта на модулите: Rust → Phoenix контексти
-
-API слоят е тънък (контролери + JSON view), логиката е в контексти.
-Gate-ът е plug pipeline: `AuthToken` → `SessionVersion` → `ActiveCompany` →
-`Permission`. Файлове до 400 реда (мек gate) / 600 (твърд), дългите се делят
-с header-и.
-
-| Phoenix контекст | Rust модули | Съдържание |
-|------------------|-------------|------------|
-| `Accounts` | auth, auth_flow, identity, profile, totp, session_check | вход, регистрация, профил, 2FA, сесийна версия |
-| `Access` | access, members, gate, rate_limit | потребители, роли, членства, права, кошове |
-| `Companies` | companies, related, settings, lists | фирми, активна фирма, табло, обекти, собственици, серии |
-| `Catalog` | master, counterparts, saft (номенклатури), cn8 | сметкоплан + seed на НАП, контрагенти, стоки, каталози |
-| `Invoicing` | invoices, invoice_read, invoice_money, invoice_post, invoice_lines, invoice_special | чернови, номера, суми, пост/отпост (транзакция) |
-| `Journal` | posting, dec | универсална статия, валута/курс, общ запис за другите модули |
-| `Periods` | periods, opening | затваряне, начални салда, приключвателни операции |
-| `Vat` | vat, vat_line, vat_files, vat_fmt, vat_ex | дневници, клетки, DEKLAR/POKUPKI/PRODAGBI/VIES, VATEX |
-| `Banking` | banks, bank_tx, bank_csv | сметки, CSV/MT940/XML импорт, правила, разнасяне |
-| `Assets` | assets, asset_ops | категории, ДМА, амортизация, събития |
-| `Stock` | stock, stock_replay, stock_journal, stock_rules, stock_writeoff, stock_report, mat_issue, idocs | WAC/FIFO/LIFO, партиди, правила, изписване, протоколи |
-| `Production` | recipes, mfg | рецепти, поръчки |
-| `Dividends` | dividends | разпределения, плащания |
-| `Reports` | reports*, fsform, form | оборотна, главна книга, кореспонденции, ФО, формули |
-| `Saft` | saft_export, saft_load, saft_gl, saft_src, saft_mode, saft_xml, smap, smap_def | XML V1.0.1, съпоставяне на движения |
-| `Printing` | report, print_load, print_words, print_sheet, invoice_print, invoice_ubl, ubl_xml, idoc_print | PDF/DOCX/ODT, UBL 2.1, сума словом |
-| `Integrations` | httpx, rates, vies, addr, scan, ubl_in, pnmap | ЕЦБ, VIES, Mistral OCR, UBL вход, имена на стоки |
-| `Admin` | mail, s3store, dump, db_check | глобални настройки, SMTP тест, S3 бекъп, интегритет |
-
-Сметките на НСС, каталогът на НАП (360 сметки, 127 мерни единици, 169 данъчни
-кода, КН8 и останалите 12 номенклатури) се пренасят като статични данни
-(seed/каталог файлове) — едно към едно от `saft.rs`/`smap_def.rs`.
-
-## 4. Данни и Ecto схема
-
-Принципи:
-
-- Парите са `:decimal` в Ecto, `numeric` в PG. JSON view-то ги форматира
-  като низове (2/4 знака) — контрактът не се променя.
-- Дати/часове: истински `date`/`utc_datetime` вместо VARCHAR. Външният формат
-  в JSON остава както досега (`YYYY-MM-DD`, unix секунди където ги има).
-- `settings` остава key/value (включително `активна_фирма:<sub>`,
-  `auth.jwt_secret`, SMTP/S3 с маскиране `••••••••`). Тайните не се връщат
-  през API-то и не влизат в repo-то.
-- Уникални индекси: `users.email`, `companies.eik`,
-  `accounts(company_id, number)`, `counterparts(company_id, eik/vat)`,
-  `bank_accounts(company_id, iban)`, `document_series` типове във фирма.
-- FK с `on_delete` поведение, което повтаря сегашното ръчно триене
-  (напр. фактура → редове → дневник; контрагент → extra адрес вече е слят).
-- Всяка заявка по `id` проверява `company_id` на активната фирма — чужд ред
-  е 404, както досега. Това остава в заявките (не се разчита само на FK).
-- Миграциите са нормални Ecto миграции с版本号 — край на `CREATE TABLE IF
-  NOT EXISTS` при всеки старт и маркерите в `schema_migrations`.
-
-## 5. Деплой — решението на проблема с VPS
+## Multi-Tenancy Model
 
 ```
-CI (GitLab/GitHub)                     VPS
-─────────────────────                  ─────────────────────────
-mix deps.get && mix release   ──►      botyaga.tar.gz (вкл. ERTS)
-npm ci && npm run build       ──►      next build артефакт
-docker build (PG, print)      ──►      образи / tarball
-                                       │
-                                       ▼
-                            разархивирай + systemctl restart botyaga
-                            (или docker compose pull && up -d)
-                            миграции: botyaga eval "Release.migrate"
+user (global)
+ └── user_company_role ──> company (фирма: ЕИК, ДДС №)
+                             ├── role (permissions per company)
+                             ├── shop_group (верига / регион)
+                             │    └── shop (обект: retail / restaurant / both)
+                             │         ├── register (каса)
+                             │         │    └── shift (смяна: open/close, X/Z)
+                             │         ├── stock (per shop + product)
+                             │         └── restaurant_table
+                             ├── product / category / unit
+                             ├── customer / supplier
+                             ├── sale / sale_line / payment
+                             ├── purchase / purchase_line
+                             └── setting (key/value per company)
 ```
 
-- На VPS няма Elixir, Erlang-devel, Rust, Node-devel — само runtime.
-- Ъпдейт = качи артефакт + рестарт (секунди). Компилацията остава в CI.
-- PostgreSQL: контейнер с volume, `pg_dump` по cron + S3 бекъп през
-  съществуващия механизъм (`ytbuch_backup_*.sql.gz` форматът се запазва).
-- Release-ът носи DejaVu шрифта и каталозите — никакви системни зависимости.
-- Тайни (`JWT_SECRET`, DB парола, SMTP, S3, Mistral) са само в env на VPS.
-  Празна база → еднократна superadmin парола в лога, както в ytbuch.
+- Every business row carries `company_id`; shop-scoped rows also `shop_id`.
+- Client global signals: `CURRENT_USER`, `CURRENT_COMPANY_ID`, `CURRENT_SHOP_ID`
+  (persisted in localStorage, same pattern as su-doxius).
+- Server-side guard: membership + permission check on write operations
+  (`src/server/guard.rs`). Super admin bypasses company scoping.
+- Default seed: `admin@skpos.bg` / `admin` (created on first start if no users).
 
-## 6. Фази
+### Permission keys
 
-Всяка фаза завършва със зелени тестове и сравнение срещу работещия ytbuch
-(контрактни тестове: еднакви заявки → еднакви JSON отговори).
+`companies.manage`, `shops.manage`, `users.manage`, `roles.manage`,
+`catalog.manage`, `customers.manage`, `suppliers.manage`, `stock.manage`,
+`purchases.manage`, `pos.sell`, `pos.discount`, `pos.return`, `shifts.manage`,
+`restaurant.manage`, `reports.view`, `expenses.manage`, `settings.manage`.
 
-### Фаза 0 — скелет и CI (1–2 дни)
-`mix phx.new botyaga --no-html --no-assets --no-live --ecto`, PostgreSQL,
-release конфигурация, CI pipeline (билд + тестове + артефакти), Docker
-compose за локална разработка (PG + print). Gate 400/600 в CI.
-**Готово когато:** празен release се деплойва на тестов VPS с една команда.
+## Phases
 
-### Фаза 1 — основа: вход, фирми, права (седмица 1–2)
-`Accounts`, `Access`, `Companies`: JWT + argon2id + sha256 наследство,
-2FA/TOTP, сесийна версия, gate plug pipeline, роли и членства, активна
-фирма, табло, настройки на фирма (обекти, собственици, майки, серии),
-глобални настройки с маскиране, rate limit. Seed на ролите и superadmin.
-**Готово когато:** съществуващият Next.js login/профил/фирми екрани работят
-срещу новия API без промяна; `POST /v1/auth/token` връща същия формат.
+### P0 — Foundation (this iteration)
+- Cargo/Dioxus scaffolding, `start.sh` / `stop.sh`, migrations runner.
+- `db.rs` (HTTP client + retry + transactions), `db_helpers.rs` (SQL escaping),
+  `error.rs`, `auth.rs`, shared UI components (reused from su-doxius).
+- Router + sidebar layout, company/shop selectors, login, admin seed.
 
-### Фаза 2 — номенклатури (седмица 2–3)
-`Catalog`: сметкоплан + seed от НАП (360 сметки, без дублиране), контрагенти
-(ЕИК/ДДС дубликат проверка, `999999999` еднократни), стоки (вид запас, КН8,
-авто-код), 12-те номенклатури, `/v1/units`.
-**Готово когато:** seed-ът дава 361 сметки за демо фирмата както в ytbuch;
-списъчните екрани странират по 50 с търсене.
+### P1 — Tenancy & Admin (this iteration)
+- Companies (CRUD, ЕИК/ДДС реквизити, select active company).
+- Shops + registers (CRUD per company, mode retail/restaurant/both).
+- Users (global list, create) + company memberships (add by email + role).
+- Roles per company with permission checkboxes.
 
-### Фаза 3 — ядро: фактури, дневник, периоди (седмица 3–5)
-`Invoicing`, `Journal`, `Periods`: чернови, серии и следващ номер, суми
-(стотинки/мащаб 6), пост/отпост/триене в **една транзакция**, черно сторно,
-проформа, bulk операции, универсална статия (количество × курс, валутни
-сметки 4xx/5xx), затворен месец спира поста, начални салда, приключвателни
-операции (`closing_map`, най-дълъг префикс).
-**Готово когато:** демо фирмата възпроизвежда двата ѝ записа в дневника
-бит по бит; прекъснат пост не оставя частичен запис (тест със симулирана
-грешка); сборът дебит=кредит важи на ниво база (constraint/trigger).
+### P2 — Catalog (this iteration)
+- Categories, units, products (barcode, SKU, VAT rate, gross price,
+  purchase price, stock tracking, service flag).
+- Customers, suppliers (ЕИК, ДДС №, contacts).
+- ЕИК/BULSTAT checksum validation (9/13 digits) and BG VAT format validation
+  (`src/validate.rs`, unit-tested).
+- ЕИК → VAT auto-fill (BG + ЕИК) and online **VIES REST lookup** that
+  verifies the VAT number and pulls name/address/EIK into the form
+  (same pattern as su-doxius `counterparts.rs`). Shared component:
+  `components/vat.rs`, used by companies, customers, suppliers.
+- ЕИК/ДДС № shown in lists, sale details and receipts (company + customer).
+- Note: the Bulgarian Trade Register has no free public API; direct EIK
+  lookup there is a future integration (VIES covers VAT-registered firms).
 
-### Фаза 4 — ДДС (седмица 5–6)
-`Vat`: дневници от записите + редовете на фактурите, ръчни клетки,
-DEKLAR/POKUPKI/PRODAGBI/VIES в Windows-1251, ZIP без компресия, VATEX.
-**Готово когато:** файловете минават позиционната проверка спрямо примерните
-подавания на НАП (референците остават в `ytbuch/secret`, не се копират тук).
+### P3 — Inventory
+- Stock per shop (POS deducts on sale), manual adjustments with reason,
+  stock movement log, low-stock alerts.
+- **Purchases — implemented**: mobile-first receiving screen (`/receive`)
+  with barcode input via phone camera (BarcodeDetector, Chrome/Android) or
+  manual/hardware-scanner entry; quantity typed manually per line; supplier
+  invoice number recorded; draft → receive posts stock (+qty, movement log).
+  Purchases list with details and receive action (`/purchases`).
+- Remaining: supplier returns, stocktakes (ревизии), inter-shop transfers.
 
-### Фаза 5 — банки, ДМА (седмица 6–7)
-`Banking`: CSV, MT940, XML (Postbank, UniCredit, OBB, camt.053), правила с
-ключови думи и приоритет, шаблони, авто-разнасяне, осчетоводяване.
-`Assets`: категории, амортизация (Дт 603/Кт 241), събития.
-**Готово когато:** импорт на референтно извлечение дава същите редове като
-ytbuch; амортизационният запис съвпада.
+### P4 — Selling (core POS, this iteration: basic flow)
+- POS screen: search/barcode input, category filter, product grid, cart
+  (qty, line discount %), held bills (save/resume), customer selection.
+- Payment modal: cash/card, multiple tenders, change calculation.
+- Sale completion in one DB transaction: per-shop numbering (counter),
+  lines with server-computed net/VAT/gross, payments, stock deduction.
+- **Invoices & credit notes — implemented**: `doc_type` on sale
+  (receipt/invoice/credit_note); invoices and credit notes share ONE
+  company-wide 10-digit zero-padded sequence (0000000001…, counter key
+  `invoice_<company>`), per NRA practice. Invoice requires a customer with
+  ЕИК. Returning an invoiced sale issues a credit note referencing the
+  original invoice. A4 print view (`/sales/:id/invoice`) with full
+  реквизити, net/VAT/gross columns and signatures.
+- Receipt view (80mm layout) + browser print; non-fiscal for now.
+- Sales list with filters, sale detail, full return (restock, negative tender).
+- Shifts: open (opening cash), cash in/out, X report (live totals),
+  Z report (close with counted cash vs expected).
 
-### Фаза 6 — склад, производство, дивиденти (седмица 7–9)
-`Stock`: WAC/FIFO/LIFO, преизчисление от началното салдо по документи
-(редът за един ден се пази), партиди, правила, месечно изписване на
-себестойност, ръчни материали МИ-{id}, протоколи, справка.
-`Production`: рецепти, поръчки ПР-{id}, потвърждение с междинна сметка.
-`Dividends`: разпределения, 5% данък, плащане.
-**Готово когато:** преизчисление на идентични документи дава идентични
-наличности и себестойност като ytbuch (property тестове върху WAC/FIFO/LIFO).
+### P5 — Restaurant
+- Zones + tables (status: free/occupied/reserved), table-bound orders.
+- Kitchen order tickets (KOT), kitchen display screen (status flow:
+  new → preparing → ready → served), order alerts.
+- Split bills, tips, course firing.
 
-### Фаза 7 — справки и финансови отчети (седмица 9–10)
-`Reports`: оборотна, главна книга, кореспонденции, хронология, контрагентни,
-баланс/ОПР/паричен поток/капитал от `fs_line_formulas`, формули с валидация,
-PDF/XLSX/ODS експорт, `bg=1` формат на числата.
-**Готово когато:** всички `kind`-ове връщат същите суми като ytbuch върху
-демо данните и върху импортирана реална фирма.
+### P6 — Reports & Exports
+- Daily sales, by product/category/cashier/payment method, VAT summary
+  (ДДС дневници), profit (sale − purchase price), shift reports history.
+- Expenses module. XLSX export (rust_xlsxwriter, as in su-doxius).
+- Optional bridge: export sales summary to su-doxius accounting.
 
-### Фаза 8 — SAF-T (седмица 10–11)
-`Saft`: monthly/annual/ondemand XML по BG_SAFT_Schema V1.0.1, заглавка
-(област, МОЛ, Ownership), данъчни кодове, съпоставяне на движения.
-**Готово когато:** XSD валидация минава за същите периоди, за които минава
-ytbuch; известените ограничения (месец без плащане и т.н.) се държат едно към
-едно — не се „подобряват“ скрито.
+### P7 — Hardware & Fiscal
+- **Tremol ZFP integration — implemented** (`src/server/zfp.rs`, `pages/fiscal.rs`):
+  ZFPLabServer DirectAPI over HTTP (port 4444), XML `<Res Code>` parsing,
+  per-company config (URL, operator, VAT group letters Б/В/А, URN prefix,
+  FM number, auto-print). Fiscal receipt printing:
+  `OpenReceipt → SellPLUwithSpecifiedVAT → Payment → CloseReceipt`,
+  with `CancelReceipt` recovery and `fiscal_status/urn/rcp_num` on the sale.
+  X/Z device reports (`PrintDailyReport`), service cash in/out
+  (`ReceivedOnAccount_PaidOut`) wired into shift cash moves, optional
+  auto-print on sale completion. Verified end-to-end against
+  `scripts/mock_zfp_server.py` (mock ZFPLabServer, logs to `mock_zfp.log`).
+  SDK reference: `secret/ZFP_SDK_BG_2608251115` (protocol 2608251115).
+- Remaining fiscal work: storno receipts for returns (`OpenStornoReceipt`),
+  B2B invoices (`OpenInvoiceWithFreeCustomerData` with ЕИК/ДДС №),
+  device EUR currency setup (`OptionCurrParam`), real-hardware verification.
+- Note: СУПТО registration under Наредба Н-18 is voluntary; the fiscal
+  device itself is mandatory for cash payments. This integration prints
+  fiscal receipts through the device without requiring СУПТО listing.
+- Other hardware: barcode scanner (keyboard-wedge works today via the POS
+  search field), ESC/POS non-fiscal printers, cash drawer kick, scales,
+  customer display — later.
 
-### Фаза 9 — печат, UBL, външни услуги (седмица 11–12)
-`Printing`: PDF през Chromium sidecar, DOCX/ODT нативно, сума словом,
-UBL 2.1 (CreditNote 381, проформа 325, TaxCurrencyCode).
-`Integrations`: ЕЦБ (daily + 90d hist, as-of), VIES SOAP, Mistral OCR +
-адреси, UBL вход → чернова, product_name_mappings.
-**Готово когато:** отпечатаната фактура е визуално идентична (сравнение на
-рендер), UBL минава валидатор, OCR връща същата чернова за референтен скан.
+### P8 — Hardening
+- Server-side sessions (cookie/token) replacing client-trusted user signal;
+  permission enforcement on every server function; audit log.
+- Backup/restore procedure, restore drill.
+- Offline resilience review (local SurrealDB already runs on the till).
 
-### Фаза 10 — админ, архив, одит (седмица 12–13)
-SMTP тест, S3 тест/бекъп/списък/триене, db-check, одитна следа с потребител
-и timestamp, демо фирма YT ООД при първи старт.
-**Готово когато:** `pg_dump` бекъпът се възстановява в чиста база и
-приложението тръгва; одитът пази същите полета.
+## Data Model (SurrealDB, migration 001)
 
-### Фаза 11 — миграция на данни и cutover (ОТМЕНЕНА)
+`user`, `company`, `user_company_role`, `role`, `shop`, `register`,
+`category`, `unit`, `product`, `customer`, `supplier`, `stock`, `stock_move`,
+`purchase`, `purchase_line`, `sale`, `sale_line`, `payment`, `shift`,
+`cash_move`, `counter`, `restaurant_table`, `kitchen_order`, `expense`,
+`setting`, `migration`.
 
-**Решение (2026-11-16): няма да се прави миграция на данни — всичко е dev/test.**
-Проектът приключва с фази 0–10. Няма импорт от ytbuch, няма cutover, няма
-замразяване на продукция. FK ключовете, които бяха планирани след почистване на
-сираци при импорта, също не се добавят — поведението на триене остава 1:1 с
-ytbuch (приложението пази връзките). Ако по-късно потрябва реална миграция,
-стъпките по-долу остават като справка:
+Conventions: record ids are strings (`table:key`); FKs stored as record links
+via `type::thing(...)`; timestamps `time::now()` (ISO strings in models);
+sale status `completed | held | returned`; held bills have `number = 0` and
+are converted to a numbered sale on resume; returns are separate negative
+sales linked by `original_sale_id`.
 
-1. Логически SQL dump от ytbuch (`ytbuch_backup_*.sql.gz`, вече съществува).
-2. Зареждане в staging схема в PG (таблиците са VARCHAR-съвместими).
-3. Трансформация към новата схема: сливане на `*_extra`, VARCHAR → numeric/
-   date, запазване на `id`, пресмятане на sequence-ите след импорта.
-4. Верификация: брой редове по таблица и фирма; оборотна ведомост и ДДС
-   дневници за всички периоди съвпадат с ytbuch до стотинка; сбор дебит=кредит.
-5. Успореден период: двата стека работят, новите данни се въвеждат само в
-   единия (замразяване на ytbuch преди финалния импорт).
-6. Cutover: финален dump → импорт → превключване на проксито/порта →
-   ytbuch остава read-only за справка.
+## Deployment (containers + local fiscal agent)
 
-## 7. Тестова стратегия
+```
+[Server / containers]                        [Till machine]
+docker compose:                              fiscal-agent (Rust, 127.0.0.1:4445)
+  skpos   — Dioxus fullstack web app           │  company_id scoped, CORS allowlist
+  surreal — SurrealDB (rocksdb volume)         ▼
+        ▲                                    ZFPLabServer (127.0.0.1:4444)
+        │ HTTPS                                │  USB / RS-232 / LAN
+        └──── browser on the till ────────────► Tremol fiscal device
+```
 
-- **Контрактни тестове:** таблица заявка → очакван JSON, пускана срещу двата
-  API-та (golden master от ytbuch). Пази формата `items`/`count`, `detail`,
-  низовете суми, статус кодовете (409/422/404/403) и българските съобщения.
-- **Счетоводни тестове:** дебит=кредит след всяка операция; черно сторно;
-  затворен месец; WAC/FIFO/LIFO property тестове; атомност на поста.
-- **Файлови тестове:** XSD за SAF-T, позиционна проверка за НАП файловете,
-  UBL валидатор.
-- **Печат:** snapshot сравнение на рендер спрямо ytbuch.
-- Всички батерии зелени преди всеки push (CI gate).
+- `Dockerfile`: multi-stage (rust:1-trixie + prebuilt dx 0.7.3 → debian:trixie-slim).
+  reqwest uses rustls — no OpenSSL in the runtime image.
+- `docker-compose.yml`: surreal (healthchecked) + skpos on host port 8090.
+  Migrations + admin seed run automatically at container start.
+- **fiscal-agent** (`fiscal-agent/`, workspace member): local Rust bridge for
+  web deployments. The cloud server cannot reach the till's ZFPLabServer, so
+  the browser POSTs the receipt payload to the agent (`/print`, `/report`,
+  `/cash`, `/status`), which executes the DirectAPI sequence via the shared
+  `zfp` library crate. Every request must carry the configured
+  `FISCAL_COMPANY_ID`; CORS is restricted to configured app origins.
+  Config via env: `FISCAL_COMPANY_ID`, `FISCAL_PORT` (4445), `ZFP_URL`,
+  `ALLOWED_ORIGINS`.
+- Fiscal mode per company (`setting`): `server` (app server reaches
+  ZFPLabServer directly — local deployment) or `agent` (browser → local
+  agent — web deployment). Auto-print on sale completion works in `server`
+  mode only; in `agent` mode the browser drives printing from the receipt page.
+- Remaining hardening for public web hosting: server-side sessions (P8) —
+  the current client-trusted user signal is acceptable on a LAN, not on the
+  open internet.
 
-## 8. Рискове
+## Run
 
-| Риск | Тежест | Смекчение |
-|------|--------|-----------|
-| Обхватът е голям (~33 хил. реда Rust, 14 фази) | висока | Фазите са независими; контрактните тестове пазят всяка стъпка; ytbuch работи до края |
-| PDF печатът е най-трудният за възпроизвеждане 1:1 | средна | Chromium sidecar + същият HTML/CSS и DejaVu; snapshot тестове |
-| Скрити поведения в Rust кода, недокументирани | средна | Golden master тестове срещу живия ytbuch, не само по docs |
-| Импортираните данни разкриват мръсни записи (Octo няма интегритет) | средна | Staging + верификация преди cutover; поправка на място с одит |
-| „Подобрения“ по време на порта чупят контракта | висока | Правило: поведение 1:1; подобренията (транзакции, индекси) са невидими за API-то; нови функции — отделен план след cutover |
-| Next.js build също е „дълга компилация“ | ниска | CI билдва и него; VPS не компилира нищо |
+```bash
+./start.sh        # SurrealDB (127.0.0.1:8000) + dx serve (http://localhost:8080)
+./stop.sh
+```
 
-## 9. Отворени въпроси
+Migrations run automatically at server start (`db::init`).
+Default login: `admin@skpos.bg` / `admin` — change immediately.
 
-1. **Печат:** Chromium sidecar (препоръка) или запазване на Rust print
-   модула като отделен бинар, билднат в CI? Второто дава 100% идентичен
-   изход с по-малко работа, но връща Rust в поддръжката.
-2. **Име на модела:** `botyaga` ли е окончателното име, или портът трябва да
-   се казва `ytbuch` (замяна на стека под същото име)? Планът ползва botyaga.
-3. **CI платформа:** GitLab (както ytbuch) или GitHub?
-4. **VPS ресурси:** Chromium sidecar иска ~300–500 MB RAM допълнително;
-   наличният VPS трябва да се сверее преди фаза 9.
-5. **Данни за миграция:** има ли реални фирми в ytbuch инсталацията, или
-   cutover-ът е само демо данни? Това определя тежестта на фаза 11.
+## Подобрения спрямо WarehousePro (Microinvest Склад Pro)
+
+Референт: `secret/WarehousePro.pdf` — ръководство на най-разпространената складова
+програма в България. POS частта: „Продажби" (стр. 31), „Търговски обект" и
+„Търговски екран" (стр. 49), „Разплащане" (стр. 23), „Касова книга" (стр. 43),
+„Фактуриране и известия" (стр. 38–43), настройки за касов/фискално устройство
+(стр. 115).
+
+skbot покрива ядрото: продажба с кошница, редова отстъпка, множество плащания,
+ресто, задържани сметки, фактури/кредитни известия с обща 10-цифрена номерация,
+80 мм бон, A4 фактура, връщане, склад/доставки/приемане, сменове X/Z, ресторант
+с маси и KOT, ДДС дневници, разходи, Tremol интеграция. Приоритетни пропуски:
+
+| Област | WarehousePro | skbot днес |
+|---|---|---|
+| Ценови листи | няколко списъка; default за POS („цени на дребно"), по лист за клиент или група клиенти; ценова схема и преоценка | само една цена (`Product.price`) |
+| Отстъпки | ТО% по клиент + „ценови правила" (сума/колично/партньор/група/обект/потребител/стока) | само редова `%` |
+| Опаковки | втора мяра + коефициент (каса/кашон) | една мярка |
+| Плащания | брой/по сметка/карта/ваучер/друг; аванс; вноски; падеж; салдо; групово плащане | брой/карта, частично |
+| Документи | поръчка→оферта→проформа→продажба→гаранция; дебитни/кредитни по сума; обединяване; редакция/анулиране | продажба/фактура/кредитно при връщане; без редакция/анулиране |
+| Партиди/серийни | FIFO/LIFO/FEFO/избор, срок годност, авто-разпределение, партиден лист | няма |
+| Минимални количества | мин/номинал + автоматична заявка към доставчик | мин/номинал + байдж при ниска наличност + бутон „Заявка“ |
+| Фискално | сторно бон, касов бон, клиентски дисплей, касов ордер | само стандартен бон; връщането отказва с „в следваща версия" |
+| Касова книга | приход/разход, видове, касов ордер | `cash_move` в смяна + разходи |
+| Справки | по документи, падежи, собственик, Excel | оборот/печалба/ДДС, само CSV |
+| Консигнации, гаранционни карти | даване/отчитане/връщане; сериен + срок | няма |
+
+### Фаза 1 — пълнота на продажбата (първа стъпка: 1.1–1.2)
+1. **Ценови листи и авто-цена** — няколко ценови листа на фирма (`price_list`:
+   име, `is_default`); подразбиращ се лист за POS („цени на дребно") и листове
+   за група клиенти или за отделен клиент. Цени в `price_list_price`
+   (`price_list_id`, `product_id`, `price`); `customer_group` с `price_list_id` и
+   `customer.price_list_id`. При продажба се използва листът на клиента, при
+   липса — листът на неговата група, а ако и тя няма — подразбиращият се лист
+   за POS. Без зададен лист клиентът винаги пада на default. [M]
+   - Ценова схема (оскъпяване спрямо доставна/едро цена по лист) и преоценка
+     (масова промяна на цени по група стоки, закръгляне). [M]
+   - **Статус: реализирано** — миграция `009_price_scheme.surql`;
+     `price_list.markup_pct` / `round_to` (в формата на листа), масова
+     преоценка `apply_price_scheme` в `src/pages/price_list_api.rs` (по
+     категория или всички активни продукти, цена = доставна×(100+ТО)/100 със
+     закръгляне до стъпка), бутон „в листа" по схема на всеки ред в
+     `src/pages/price_lists.rs`; изчисления и тестове в `src/pricing.rs`
+     (`scheme_price`, `round_to_step`).
+   - **Статус: реализирано** — миграция `005_price_lists.surql`, страница
+     `src/pages/price_lists.rs`, ценова логика в `src/pages/pos_api.rs`, групи и
+     индивидуални листи в `customers.rs`, default лист при създаване на фирма.
+2. **Търговска отстъпка по клиент** — `customer.discount_pct`, прилага се на
+   реда при добавяне в POS; алтернативна формула `Цена*ТО/(100+ТО)`. [S]
+   - **Статус: реализирано — двете формули** — `customer.discount_mode`
+     ("pct" = `Цена*ТО/100`, "final" = `Цена*ТО/(100+ТО)` — ТО% от крайната
+     цена), избира се в формата на клиента, прилага се в POS при добавяне на
+     ред и се пази в `sale_line.discount_mode`; изчислението е в
+     `src/pricing.rs` (`line_total`, `discount_amount`) и се използва в
+     `pos_api.rs`, `sales_api.rs`, `table_order.rs` (вкл. редакция на продажба).
+3. **Втора мерна единица + коефициент** — `product.second_unit_id`,
+   `product.unit_coeff`; продажба и приемане в опаковка, преизчисление на
+   наличност. [M]
+   - **Статус: реализирано за продажба и приемане** — в POS редът има бутон за
+     смяна „бр/опак.“, цената се умножава по коефициента, а наличността се спиша
+     в основна единица (`qty × coeff`). В редакцията на доставка редът също се
+     превключва „→ опак.“ (количество и цена се преобразуват), `unit_coeff` се
+     пази в `purchase_line`, а приемането добавя `qty × coeff` основни единици
+     в наличността и складовото движение.
+4. **Плащания и салдо** — типове плащания (брой/по сметка/карта/ваучер/друг),
+   аванс, частични вноски, падежи, салдо по клиент, групово плащане,
+   просрочени задължения. [L]
+   - **Статус: реализирано** — типове плащания, частични вноски и падеж в POS,
+     страница „Разплащания“ със салдо по документи и клиент, просрочени
+     задължения, запис на плащане, **групово плащане** по няколко документа на
+     един клиент (разпределение по най-старите), **авансови плащания**
+     (`customer_advance`, прилагане към документ), както и касови движения
+     `cash_move` kind `in` за плащания извън текущата смяна (влизат в X/Z
+     отчета като „Приходи в касата“).
+5. **Редакция и анулиране на продажба** — корекция на завършен документ с
+   възстановяване на наличности и каса, анулиране вместо ръчно връщане. [M]
+   - **Статус: реализирано за касови бонове** — `update_sale` и `void_sale` в
+     `src/pages/sales_api.rs`, бутони „Редакция“ и „Анулиране“ в „Продажби“.
+     Редакцията подменя редовете, преизчислява сумите и коригира наличността
+     само с разликата (`stock_move` kind `sale_edit`); анулирането връща
+     стоката (kind `void`) и маркира документа `annulled`, без нов бон.
+     Фактури се коригират с кредитно известие, фискално отпечатан бон — със
+     сторно чрез „Връщане“.
+6. **Фискално сторно и B2B фактура** — `OpenStornoReceipt` при връщане и
+   `OpenInvoiceWithFreeCustomerData` с ЕИК/ДДС № към устройството. [M]
+   - **Статус: сторно и B2B фактура реализирани** за server режим —
+     `print_storno_receipt` и `print_invoice_receipt` в `zfp/src/lib.rs`,
+     реквизитите на оригиналния бон (номер, дата/час, УНН) и на клиента
+     (получател, ДДС №, ЕИК, адрес) в `fiscal.rs`, бутон „Сторно бон" в бона
+     за връщане.
+   - Правила по Наредба Н-18 чл. 31: сторно при рекламация/връщане,
+     операторска грешка (до 7-о число на следващия месец) и намаление на
+     данъчната основа; бонът съдържа номер/дата/час на оригиналния бон, причина
+     (0 операторска грешка, 1 рекламация/връщане, 2 данъчно облекчение) и
+     надпис „СТОРНО“; при възстановяване по банка сторно бон не се издава.
+   - Локалното време на документите е **София** (не на сървъра в Германия) —
+     `format_local_datetime` използва офсета на Европа/София.
+
+### Фаза 2 — документооборот
+- Поръчка/оферта/проформа като планиращи документи (без наличности и каса) и
+  трансформация към продажба/доставка. [L]
+  - **Статус: реализирано** — миграция `010_planning_docs.surql`; видове
+    `order`/`quote` в `create_document` (`src/pages/document_api.rs`) като
+    чернови (status `draft`, отделни броячи, без stock/плащане),
+    `transform_document` → продажба или фактура (източникът става
+    `converted`, новият документ пази `sale.source_doc_id`), изтриване на
+    чернова (`delete_document`), бутони „В продажба“ / „Във фактура“ / „Изтрий“
+    в `src/pages/documents.rs`. Проформата вече имаше „Копирай във фактура“.
+- Дебитни/кредитни известия по сума (без движение на стоки). [M]
+  - **Статус: реализирано** — свободен ред „по сума“ във формуляра на
+    „Документи“ (без продукт → без наличност), редактируемо описание;
+    `DocLineInput.discount_mode` прилага и двете ТО формули.
+- Обединяване на документи във фактура и групиране при печат. [M]
+  - **Статус: реализирано (обединяване на сметки във фактура)** — миграция
+    `011_merge_invoices.surql`, `merge_sales_into_invoice` в
+    `src/pages/sales_api.rs`: само завършени нефискализирани сметки на един
+    клиент с ЕИК; редовете се агрегират по (продукт, цена, отстъпка, ДДС);
+    без ново stock движение и плащане; фактура от общия `invoice_` брояч;
+    източниците получават `merged_into_id` и се изключват от салда, ДДС
+    дневници, отчети и dashboard чрез `merged_into_id = NONE`. Чекбоксове +
+    „Обедини във фактура“ в „Продажби“; badge „в фактура“. Групиране при печат
+    — остава.
+- Електронна фактура (XML/eFaktura) за корпоративни клиенти. [L]
+
+### Фаза 3 — склад и стоки
+- Партиди/серийни номерове: метод (средно-претеглена/FIFO/LIFO/FEFO/избор),
+  срок годност, авто-разпределение на количество, партиден лист. [L]
+  - **Статус: партиди реализирани** — миграция `012_batches.surql` (таблица
+    `batch`: остатък, нетна доставна цена, срок на годност, вид);
+    при приемане всяка редица създава партида (`receive_purchase`);
+    при продажба количеството се разпределя по партиди selon настройка
+    `batch_method` (fifo/lifo/fefo/manual) в Настройки — чиста логика в
+    `src/batches.rs` (`plan_allocation`, тестове), SQL заявления
+    `batch_consume_statements`/`batch_restock_statements` в `stock.rs`;
+    връщане/анулиране/редакция връщат в най-новата партида (или нова);
+    корекцията (ревизия) пази сумата на партидите = наличност чрез adjustment
+    партида; `stock_move.batch_id` свързва движението с партидата; партиден
+    лист в „Наличности“ → „Партиди“ (с редактиране на срока).
+    **Остава:** серийни номера (qty=1 партиди), ръчен избор на партида при
+    продажба, авто-разпределение с резервация, средно-претеглена.
+- Минимални/номинални количества, сигнали за ниски наличности и автоматична
+  заявка към доставчик. [M]
+  - **Статус: реализирано** — `Product.min_qty`/`nominal_qty` (форма в
+    „Продукти“); в „Наличности“ наличност ≤ min_qty се показва с жълт байдж
+    (`(min_qty ?? 0)` за старите записи); бутон „Заявка“ при ниска наличност
+    създава чернова доставка с количество `nominal_qty - наличност` и
+    доставната цена (`create_restock_order` в `purchases.rs`).
+- Връщане към доставчик, ревизии, трансфери между обекти. [M]
+  - **Статус: реализирано** — миграция `013_stock_docs.surql` (`stock_take`,
+    `stock_transfer`, `purchase.kind='return'`):
+    - връщане към доставчик: бутон „Връщане“ при приета доставка копира редовете
+      в чернова kind='return' (отрицателни суми → намаляват салдото на
+      доставчика); при приемане наличността се изтегля и партидите се
+      консумират (`receive_purchase`);
+    - ревизия: „Ревизия“ в „Наличности“ — бройка по продукти, запис в
+      `stock_take` + корекция на наличността + adjustment партида + движение
+      kind='revision' (`save_stocktake` в `stock.rs`);
+    - трансфер между обекти: „Трансфер“ на ред от наличностите → `stock_transfer`
+      документ, наличност −/+ по обектите, партиди FIFO при източника и нова
+      партида kind='transfer' със средна доставна цена в дестинацията
+      (`transfer_stock`).
+
+### Фаза 4 — диференциране и хардуер
+- Ценови правила — комбинируеми отстъпки по сума/количество/партньор/група/
+  обект/потребител/стока. [L]
+- Клиентски дисплей, консигнации, гаранционни карти (зависят от партиди). [M]
+- XLSX експорт, справки по категории, по документи и по падежи. [M]
+
+### Нанясно да не се копира
+Локални настройки за принтер/печат, митнически декларации, валути (сме в EUR),
+MS Access база и „касов сървър" като отделен продукт — за него вече имаме
+`fiscal-agent`.
+
+## Документи, проформи и валута
+
+- **Ръчно издаване** — страница „Документи" (`/documents`): продажба, фактура,
+  кредитно/дебитно известие се създават директно, без POS. [статус: реализирано]
+- **Подобрен формуляр в „Документи"** — продуктите се зареждат с цените от
+  ценовия лист на избрания клиент (`fetch_pos_products`); ТО% и режим на
+  отстъпка на клиента се слагат автоматично на новите редове и с бутон „Приложи
+  ТО“ — към всички редове; дублиран продукт се слива; Enter добавя по точно
+  съвпадение на баркод/SKU; избор на обект за наличностите; сума на ред и
+  разбивка бруто / отстъпка / ДДС / общо във валутата на документа.
+  [статус: реализирано]
+- **Проформа** — чернова, без движение на наличности и без данъчен ефект;
+  „Копирай във фактура" създава фактура от нейните редове. [статус: реализирано]
+- **Валута и курс** — `sale.currency` + `sale.currency_rate`; фактури във валута
+  (USD/GBP/CHF/BGN/…), сумите в базата са в EUR, A4 фактурата показва валутата.
+  [статус: реализирано за фактури]
+- **Данъчно събитие (VAT дата)** — `sale.tax_event_date` във фактурата и в
+  UBL `TaxPointDate`. [статус: реализирано]
+- **Банкови сметки** — няколко на фирма (CRUD в „Банкови сметки"), избор при
+  метод „по сметка"; IBAN/BIC се показват на A4 и в UBL `PayeeFinancialAccount`.
+  [статус: реализирано]
+- **UBL XML експорт** — OASIS UBL 2.1 / Peppol BIS (`/sales/:id/ubl`) за
+  импорт в счетоводната програма; примери в `secret/ubl-*.xml`.
+  [статус: реализирано]
+- **Банкови транзакции** — плащания по документи чрез „Разплащания" (клиенти) и
+  „Плащания към доставчици" (приети доставки, `paid_total`, `supplier_payment`).
+  [статус: реализирано]
+- **AI сканиране на доставки** — снимка / PDF / UBL XML → Mistral OCR + chat →
+  чернова доставка; ключ в Настройки. Доставчикът се разпознава по ЕИК/име, а при
+  липса — чрез VIES (име/адрес/ДДС №) и се създава. Разпознатите описания се
+  обвързват с продукти в таблица `scanned_name` (самообучаваща се). [статус: реализирано]
+- **Редакция на доставка** — черновите доставки се редактират (доставчик, фактура №,
+  дата, бележка, редове). [статус: реализирано]
+- **ДДС справки** — без пълно счетоводно ДДС; само справки с експорт
+  PDF (печат), ODS и CSV. [статус: реализирано]
+- Референция: `/home/ziko/ytgit/ytbuch` (фактури, валута, курс) — само
+  структурата, без специфичните данъчни кодове по ППДДС; примери за
+  фактури и UBL — `secret/invoice-*.pdf`, `secret/ubl-*.xml`.
+
+## Конвенции
+
+- Всеки файл е ≤ 1000 реда. При превишаване разделяй на реални модули
+  (пример: `src/pages/pos.rs` + `src/pages/pos_api.rs` за серверните функции).

@@ -1,0 +1,235 @@
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::components::common::{Alert, LoadingSpinner};
+use crate::models::{ReceiptData, Sale};
+use dioxus::prelude::*;
+
+#[server]
+async fn fetch_invoice_data(
+    user_id: String,
+    company_id: String,
+    sale_id: String,
+) -> Result<(ReceiptData, Option<Sale>), ServerFnError> {
+    use crate::db::fetch_one;
+    use crate::db_helpers::sq;
+
+    let data = crate::pages::receipt::fetch_receipt(user_id, company_id, sale_id.clone()).await?;
+    let original = match data.sale.original_sale_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(oid) => fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(oid)))
+            .await
+            .map_err(ServerFnError::new)?,
+        None => None,
+    };
+    Ok((data, original))
+}
+
+fn date_only(iso: &str) -> String {
+    iso.chars().take(10).collect()
+}
+
+fn method_label(m: &str) -> &str {
+    match m {
+        "cash" => "в брой",
+        "card" => "карта",
+        "bank" => "по сметка",
+        "voucher" => "ваучер",
+        other => other,
+    }
+}
+
+#[component]
+pub fn InvoicePrint(id: String) -> Element {
+    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
+
+    let h_user = user_id.clone();
+    let h_company = company_id.clone();
+    let h_id = id.clone();
+    let data = use_server_future(move || {
+        let uid = h_user.clone();
+        let cid = h_company.clone();
+        let sid = h_id.clone();
+        async move {
+            if cid.is_empty() {
+                return Err(ServerFnError::new("Изберете фирма."));
+            }
+            fetch_invoice_data(uid, cid, sid).await
+        }
+    })?;
+
+    rsx! {
+        div { class: "no-print", style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;",
+            h1 { style: "margin: 0;", "Фактура / Известие" }
+            div { style: "display: flex; gap: 8px;",
+                Link { to: crate::Route::Ubl { id: id.clone() }, class: "btn btn-secondary", "UBL XML" }
+                button {
+                    class: "btn btn-primary",
+                    onclick: move |_| { let _ = document::eval("window.print();"); },
+                    "Печат"
+                }
+            }
+        }
+        match &*data.read() {
+            Some(Ok((d, original))) => {
+                let is_credit = d.sale.doc_type == "credit_note";
+                let abs = |v: f64| if is_credit { v.abs() } else { v };
+                let doc_title = if is_credit { "КРЕДИТНО ИЗВЕСТИЕ" } else { "ФАКТУРА" };
+                let number = d.sale.invoice_number.clone().unwrap_or_else(|| format!("{:010}", d.sale.number));
+                let rate = if d.sale.currency_rate > 0.0 { d.sale.currency_rate } else { 1.0 };
+                let cur = if d.sale.currency.is_empty() { "EUR".to_string() } else { d.sale.currency.clone() };
+                let cv = |v: f64| crate::models::round2(v.abs() * rate);
+                let tax_event = d
+                    .sale
+                    .tax_event_date
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_default();
+                let pay_desc: Vec<String> = d
+                    .payments
+                    .iter()
+                    .map(|p| {
+                        let mut acc = String::new();
+                        if let Some(n) = p.bank_account_name.clone().filter(|s| !s.is_empty()) {
+                            acc.push_str(&format!(" {n}"));
+                        }
+                        if let Some(ib) = p.bank_account_iban.clone().filter(|s| !s.is_empty()) {
+                            acc.push_str(&format!(" IBAN {ib}"));
+                        }
+                        if let Some(bic) = p.bank_account_bic.clone().filter(|s| !s.is_empty()) {
+                            acc.push_str(&format!(" BIC {bic}"));
+                        }
+                        format!(
+                            "{} ({:.2} {}){}",
+                            method_label(p.method.as_str()),
+                            cv(p.amount),
+                            cur,
+                            acc
+                        )
+                    })
+                    .collect();
+
+                rsx! {
+                    div {
+                        class: "invoice-a4",
+                        style: "max-width: 800px; margin: 0 auto; background: #fff; padding: 40px; color: #000; font-size: 13px; border: 1px solid #e1e8ed;",
+                        div { style: "display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #000; padding-bottom: 10px; margin-bottom: 20px;",
+                            h2 { style: "margin: 0; font-size: 22px; letter-spacing: 1px;", "{doc_title}" }
+                            div { style: "text-align: right;",
+                                div { style: "font-size: 16px; font-weight: 700;", "№ {number}" }
+                                div { "от {date_only(&d.sale.created_at.clone().unwrap_or_default())} г." }
+                                if !tax_event.is_empty() {
+                                    div { style: "font-size: 11px; color: #666;", "данъчно събитие: {tax_event}" }
+                                }
+                            }
+                        }
+                        if is_credit {
+                            if let Some(orig) = original {
+                                {
+                                    let onum = orig.invoice_number.clone().unwrap_or_else(|| format!("{:010}", orig.number));
+                                    let odate = date_only(&orig.created_at.clone().unwrap_or_default());
+                                    rsx! {
+                                        p { style: "margin-bottom: 16px;", "По фактура № {onum} от {odate} г." }
+                                    }
+                                }
+                            }
+                        }
+                        div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px;",
+                            div {
+                                div { style: "font-weight: 700; text-transform: uppercase; font-size: 11px; margin-bottom: 6px; border-bottom: 1px solid #999; padding-bottom: 3px;", "Доставчик" }
+                                div { style: "font-weight: 700;", "{d.company.name}" }
+                                div { "ЕИК: {d.company.eik}" }
+                                if let Some(vat) = &d.company.vat_number {
+                                    div { "ДДС №: {vat}" }
+                                }
+                                if let Some(addr) = &d.company.address {
+                                    div { "{addr}" }
+                                }
+                                if let Some(city) = &d.company.city {
+                                    div { "{city}" }
+                                }
+                                if let Some(mgr) = &d.company.manager_name {
+                                    div { "Управител: {mgr}" }
+                                }
+                            }
+                            div {
+                                div { style: "font-weight: 700; text-transform: uppercase; font-size: 11px; margin-bottom: 6px; border-bottom: 1px solid #999; padding-bottom: 3px;", "Получател" }
+                                if let Some(c) = &d.customer {
+                                    div { style: "font-weight: 700;", "{c.name}" }
+                                    if let Some(eik) = c.eik.as_deref().filter(|e| !e.is_empty()) {
+                                        div { "ЕИК: {eik}" }
+                                    }
+                                    if let Some(vat) = c.vat_number.as_deref().filter(|v| !v.is_empty()) {
+                                        div { "ДДС №: {vat}" }
+                                    }
+                                    if let Some(addr) = &c.address {
+                                        div { "{addr}" }
+                                    }
+                                } else {
+                                    div { style: "color: #666;", "{d.sale.customer_name.clone().unwrap_or_else(|| \"—\".to_string())}" }
+                                }
+                            }
+                        }
+                        table { style: "width: 100%; border-collapse: collapse; margin-bottom: 16px;",
+                            thead {
+                                tr {
+                                    for h in ["№", "Наименование", "К-во", "Ед. цена (без ДДС)", "Стойност", "ДДС %", "ДДС", "Общо"] {
+                                        th { style: "border: 1px solid #999; padding: 6px; font-size: 11px; text-align: left; background: #f5f5f5;", "{h}" }
+                                    }
+                                }
+                            }
+                            tbody {
+                                for (i, l) in d.lines.iter().enumerate() {
+                                    {
+                                        let unit_price = crate::models::round2(l.unit_price.abs() * rate);
+                                        rsx! {
+                                            tr {
+                                                td { style: "border: 1px solid #999; padding: 6px;", "{i + 1}" }
+                                                td { style: "border: 1px solid #999; padding: 6px;", "{l.product_name}" }
+                                                td { style: "border: 1px solid #999; padding: 6px; text-align: right;", "{l.qty.abs():.3}" }
+                                                td { style: "border: 1px solid #999; padding: 6px; text-align: right;", "{unit_price:.2}" }
+                                                td { style: "border: 1px solid #999; padding: 6px; text-align: right;", "{cv(l.net_amount):.2}" }
+                                                td { style: "border: 1px solid #999; padding: 6px; text-align: right;", "{l.vat_rate:.0}%" }
+                                                td { style: "border: 1px solid #999; padding: 6px; text-align: right;", "{cv(l.vat_amount):.2}" }
+                                                td { style: "border: 1px solid #999; padding: 6px; text-align: right;", "{cv(l.total):.2}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { style: "display: flex; justify-content: flex-end; margin-bottom: 24px;",
+                            table { style: "min-width: 280px;",
+                                tbody {
+                                    tr {
+                                        td { style: "padding: 3px 8px;", "Данъчна основа:" }
+                                        td { style: "padding: 3px 8px; text-align: right;", "{cv(d.sale.total - d.sale.vat_total):.2} {cur}" }
+                                    }
+                                    tr {
+                                        td { style: "padding: 3px 8px;", "ДДС:" }
+                                        td { style: "padding: 3px 8px; text-align: right;", "{cv(d.sale.vat_total):.2} {cur}" }
+                                    }
+                                    tr {
+                                        td { style: "padding: 3px 8px; font-weight: 700; font-size: 15px; border-top: 1px solid #000;", "ОБЩО:" }
+                                        td { style: "padding: 3px 8px; text-align: right; font-weight: 700; font-size: 15px; border-top: 1px solid #000;", "{cv(d.sale.total):.2} {cur}" }
+                                    }
+                                }
+                            }
+                        }
+                        div { style: "margin-bottom: 30px; font-size: 12px;",
+                            "Начин на плащане: "
+                            for (i, desc) in pay_desc.iter().enumerate() {
+                                if i > 0 { ", " }
+                                "{desc}"
+                            }
+                        }
+                        div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 40px; margin-top: 40px;",
+                            div { "Съставил: ____________________" }
+                            div { "Получил: ____________________" }
+                        }
+                    }
+                }
+            },
+            Some(Err(e)) => rsx! { Alert { message: e.to_string(), alert_type: Some("danger".to_string()) } },
+            None => rsx! { LoadingSpinner {} },
+        }
+    }
+}

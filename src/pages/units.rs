@@ -1,0 +1,217 @@
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
+use crate::components::common::{Alert, Button, Card, ConfirmModal, Modal};
+use crate::components::forms::TextInput;
+use crate::models::Unit;
+use dioxus::prelude::*;
+
+#[server]
+pub async fn fetch_units(user_id: String, company_id: String) -> Result<Vec<Unit>, ServerFnError> {
+    use crate::db::fetch_all;
+    use crate::db_helpers::sq;
+    use crate::server::guard::require_member;
+
+    require_member(&user_id, &company_id).await?;
+    fetch_all(&format!(
+        "SELECT * FROM unit WHERE company_id = type::thing({}) ORDER BY name ASC",
+        sq(&company_id)
+    ))
+    .await
+    .map_err(ServerFnError::new)
+}
+
+#[server]
+async fn save_unit(
+    user_id: String,
+    company_id: String,
+    id: Option<String>,
+    name: String,
+    short_name: String,
+) -> Result<(), ServerFnError> {
+    use crate::db::query;
+    use crate::db_helpers::sq;
+    use crate::server::guard::require_permission;
+
+    require_permission(&user_id, &company_id, "catalog.manage").await?;
+    if name.trim().is_empty() || short_name.trim().is_empty() {
+        return Err(ServerFnError::new("Име и съкращение са задължителни."));
+    }
+    let fields = format!(
+        "company_id = type::thing({}), name = {}, short_name = {}",
+        sq(&company_id), sq(&name), sq(&short_name)
+    );
+    let sql = match id {
+        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        None => format!("CREATE unit SET {}", fields),
+    };
+    query(&sql).await.map_err(ServerFnError::new)?;
+    Ok(())
+}
+
+#[server]
+async fn delete_unit(user_id: String, company_id: String, id: String) -> Result<(), ServerFnError> {
+    use crate::db::query;
+    use crate::db_helpers::sq;
+    use crate::server::guard::require_permission;
+
+    require_permission(&user_id, &company_id, "catalog.manage").await?;
+    let used = query(&format!(
+        "SELECT id FROM product WHERE unit_id = type::thing({}) LIMIT 1",
+        sq(&id)
+    ))
+    .await
+    .map_err(ServerFnError::new)?;
+    if !used.is_empty() {
+        return Err(ServerFnError::new("Мерната единица се използва от продукти."));
+    }
+    query(&format!("DELETE type::thing({})", sq(&id)))
+        .await
+        .map_err(ServerFnError::new)?;
+    Ok(())
+}
+
+#[component]
+pub fn Units() -> Element {
+    let mut tick = use_signal(|| 0u32);
+    let mut error = use_signal(|| None::<String>);
+    let mut show_form = use_signal(|| false);
+    let mut edit_id = use_signal(|| None::<String>);
+    let mut delete_id = use_signal(|| None::<String>);
+    let mut name = use_signal(|| String::new());
+    let mut short_name = use_signal(|| String::new());
+
+    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
+
+    let hook_user = user_id.clone();
+    let hook_company = company_id.clone();
+    let units = use_server_future(move || {
+        let _ = tick();
+        let uid = hook_user.clone();
+        let cid = hook_company.clone();
+        async move {
+            if cid.is_empty() { return Ok(vec![]); }
+            fetch_units(uid, cid).await
+        }
+    })?;
+
+    let save_user = user_id.clone();
+    let save_company = company_id.clone();
+    let on_save = move |_| {
+        let uid = save_user.clone();
+        let cid = save_company.clone();
+        let id = edit_id();
+        let f = (name(), short_name());
+        error.set(None);
+        spawn(async move {
+            match save_unit(uid, cid, id, f.0, f.1).await {
+                Ok(()) => { show_form.set(false); tick += 1; }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
+
+    let del_user = user_id.clone();
+    let del_company = company_id.clone();
+    let on_delete = move |_| {
+        let uid = del_user.clone();
+        let cid = del_company.clone();
+        if let Some(id) = delete_id() {
+            spawn(async move {
+                match delete_unit(uid, cid, id).await {
+                    Ok(()) => { delete_id.set(None); tick += 1; }
+                    Err(e) => { delete_id.set(None); error.set(Some(e.to_string())); }
+                }
+            });
+        }
+    };
+
+    if company_id.is_empty() {
+        return rsx! {
+            h1 { "Мерни единици" }
+            Alert { message: "Изберете фирма от страничното меню.".to_string(), alert_type: Some("warning".to_string()) }
+        };
+    }
+
+    rsx! {
+        h1 { "Мерни единици" }
+        if let Some(err) = error() {
+            Alert { message: err, alert_type: Some("danger".to_string()) }
+        }
+        Card {
+            div { style: "display: flex; justify-content: flex-end; margin-bottom: 16px;",
+                Button {
+                    text: "+ Нова мерна единица".to_string(),
+                    variant: Some("primary".to_string()),
+                    onclick: move |_| {
+                        edit_id.set(None); name.set(String::new()); short_name.set(String::new());
+                        error.set(None); show_form.set(true);
+                    }
+                }
+            }
+            match &*units.read() {
+                Some(Ok(list)) => rsx! {
+                    table { class: "table",
+                        thead { tr { th { "Име" } th { "Съкращение" } th { "Действия" } } }
+                        tbody {
+                            for u in list.iter() {
+                                {
+                                    let uid = u.id.clone().unwrap_or_default();
+                                    let uid_edit = uid.clone();
+                                    let uid_del = uid.clone();
+                                    let u_edit = u.clone();
+                                    rsx! {
+                                        tr { key: "{uid}",
+                                            td { "{u.name}" }
+                                            td { "{u.short_name}" }
+                                            td {
+                                                div { style: "display: flex; gap: 6px;",
+                                                    Button {
+                                                        text: "Редакция".to_string(),
+                                                        variant: Some("secondary".to_string()),
+                                                        onclick: move |_| {
+                                                            edit_id.set(Some(uid_edit.clone()));
+                                                            name.set(u_edit.name.clone());
+                                                            short_name.set(u_edit.short_name.clone());
+                                                            show_form.set(true);
+                                                        }
+                                                    }
+                                                    Button {
+                                                        text: "Изтрий".to_string(),
+                                                        variant: Some("danger".to_string()),
+                                                        onclick: move |_| { delete_id.set(Some(uid_del.clone())); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(Err(e)) => rsx! { Alert { message: e.to_string(), alert_type: Some("danger".to_string()) } },
+                None => rsx! { crate::components::common::LoadingSpinner {} },
+            }
+        }
+
+        Modal {
+            is_open: show_form(),
+            title: if edit_id().is_some() { "Редакция".to_string() } else { "Нова мерна единица".to_string() },
+            on_close: move |_| show_form.set(false),
+            TextInput { label: "Име (напр. Килограм)".to_string(), value: name, required: true }
+            TextInput { label: "Съкращение (напр. кг)".to_string(), value: short_name, required: true }
+            div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
+                Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_form.set(false) }
+                Button { text: "Запази".to_string(), variant: Some("primary".to_string()), onclick: on_save }
+            }
+        }
+
+        ConfirmModal {
+            is_open: delete_id().is_some(),
+            title: "Изтриване".to_string(),
+            message: "Сигурни ли сте?".to_string(),
+            on_confirm: on_delete,
+            on_cancel: move |_| delete_id.set(None)
+        }
+    }
+}

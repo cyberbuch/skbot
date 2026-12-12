@@ -1,0 +1,12 @@
+[package]
+name = "fiscal-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Local fiscal bridge for SK POS: opens a local HTTP port for the Tremol fiscal printer, scoped to one company (tenant)"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zfp = { path = "../zfp" }

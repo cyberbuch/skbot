@@ -1,0 +1,889 @@
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
+use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
+use crate::components::forms::{SelectInput, TextInput};
+use crate::models::{CustomerAdvance, OutstandingRow, PAYMENT_METHODS};
+use crate::pages::customers::fetch_customers;
+use crate::pages::payments_api::{
+    apply_advance, fetch_advances, record_advance, record_group_payment,
+};
+use dioxus::prelude::*;
+
+#[server]
+pub async fn fetch_outstanding(
+    user_id: String,
+    company_id: String,
+    customer_id: Option<String>,
+) -> Result<(String, Vec<OutstandingRow>), ServerFnError> {
+    use crate::db::fetch_all;
+    use crate::db_helpers::sq;
+    use crate::server::guard::require_member;
+
+    require_member(&user_id, &company_id).await?;
+
+    let today = crate::models::sofia_today();
+
+    let cond = match &customer_id {
+        Some(c) if !c.is_empty() => format!(" AND customer_id = type::thing({})", sq(c)),
+        _ => String::new(),
+    };
+    let sql = format!(
+        "SELECT id, number, kind, doc_type, customer_id, customer_id.name AS customer_name, total, paid_total, due_date, payment_status, created_at FROM sale WHERE company_id = type::thing({}) AND status = 'completed' AND payment_status != 'paid' AND merged_into_id = NONE{} ORDER BY created_at ASC",
+        sq(&company_id),
+        cond
+    );
+    let rows: Vec<OutstandingRow> = fetch_all(&sql).await.map_err(ServerFnError::new)?;
+    let rows = rows
+        .into_iter()
+        .map(|mut r| {
+            r.balance = crate::models::round2(r.total - r.paid_total);
+            r
+        })
+        .collect();
+    Ok((today, rows))
+}
+
+#[server]
+pub async fn record_payment(
+    user_id: String,
+    company_id: String,
+    shop_id: String,
+    sale_id: String,
+    method: String,
+    amount: f64,
+    note: Option<String>,
+) -> Result<(), ServerFnError> {
+    use crate::db::{fetch_one, query, transaction};
+    use crate::db_helpers::{sq, sq_f64, sq_opt};
+    use crate::models::{Payment, Sale};
+    use crate::server::guard::require_permission;
+
+    require_permission(&user_id, &company_id, "payments.manage").await?;
+    if !PAYMENT_METHODS.iter().any(|(m, _)| *m == method) {
+        return Err(ServerFnError::new("Невалиден метод на плащане."));
+    }
+    if !amount.is_finite() || amount <= 0.0 {
+        return Err(ServerFnError::new("Невалидна сума."));
+    }
+
+    let sale: Sale = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&sale_id)))
+        .await
+        .map_err(ServerFnError::new)?
+        .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
+    if sale.status != "completed" {
+        return Err(ServerFnError::new("Документът не е завършен."));
+    }
+    let balance = crate::models::round2(sale.total - sale.paid_total);
+    if balance <= 0.0 {
+        return Err(ServerFnError::new("Документът няма непокрито салдо."));
+    }
+    if amount > balance + 0.001 {
+        return Err(ServerFnError::new(format!(
+            "Сумата надвишава салдото от {:.2} €.",
+            balance
+        )));
+    }
+
+    let new_paid = crate::models::round2(sale.paid_total + amount);
+    let status = if new_paid >= sale.total - 0.001 {
+        "paid"
+    } else {
+        "partial"
+    };
+
+    let payment = Payment {
+        id: None,
+        sale_id: sale_id.clone(),
+        method: method.clone(),
+        amount,
+        note,
+        bank_account_id: None,
+        bank_account_name: None,
+        bank_account_iban: None,
+        bank_account_bic: None,
+        created_at: None,
+    };
+    let mut statements = vec![
+        format!(
+            "CREATE payment SET sale_id = type::thing({}), customer_id = {}, method = {}, amount = {}, note = {}, created_at = time::now()",
+            sq(&sale_id),
+            match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
+                Some(c) => format!("type::thing({})", sq(c)),
+                None => "NONE".to_string(),
+            },
+            sq(&payment.method),
+            sq_f64(payment.amount),
+            sq_opt(&payment.note)
+        ),
+        format!(
+            "UPDATE type::thing({}) SET paid_total = {}, payment_status = {}",
+            sq(&sale_id),
+            sq_f64(new_paid),
+            sq(status)
+        ),
+    ];
+    // Касовите постъпления влизат в касовата книга на отворената смяна, освен
+    // ако документът вече е от същата смяна (там се броят от X отчета).
+    if method == "cash" && !shop_id.is_empty() {
+        let shifts = query(&format!(
+            "SELECT id, opened_at FROM shift WHERE shop_id = type::thing({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+            sq(&shop_id)
+        ))
+        .await
+        .map_err(ServerFnError::new)?;
+        if let Some(shift) = shifts.first().and_then(|v| v.get("id")).and_then(|v| v.as_str()) {
+            if sale.shift_id.as_deref() != Some(shift) {
+                statements.push(format!(
+                    "CREATE cash_move SET shift_id = type::thing({}), kind = 'in', amount = {}, reason = {}, user_id = type::thing({}), created_at = time::now()",
+                    sq(shift),
+                    sq_f64(amount),
+                    sq(&format!("Плащане по документ №{}", sale.number)),
+                    sq(&user_id)
+                ));
+            }
+        }
+    }
+    transaction(statements).await.map_err(ServerFnError::new)?;
+    Ok(())
+}
+
+#[server]
+pub async fn fetch_supplier_outstanding(
+    user_id: String,
+    company_id: String,
+    supplier_id: Option<String>,
+) -> Result<Vec<crate::models::Purchase>, ServerFnError> {
+    use crate::db::fetch_all;
+    use crate::db_helpers::sq;
+    use crate::server::guard::require_member;
+
+    require_member(&user_id, &company_id).await?;
+    let cond = match &supplier_id {
+        Some(s) if !s.is_empty() => format!(" AND supplier_id = type::thing({})", sq(s)),
+        _ => String::new(),
+    };
+    fetch_all(&format!(
+        "SELECT *, supplier_id.name AS supplier_name FROM purchase WHERE company_id = type::thing({}) AND status = 'received' AND paid_total < total{} ORDER BY created_at ASC",
+        sq(&company_id),
+        cond
+    ))
+    .await
+    .map_err(ServerFnError::new)
+}
+
+#[server]
+#[allow(clippy::too_many_arguments)]
+pub async fn record_supplier_payment(
+    user_id: String,
+    company_id: String,
+    purchase_id: String,
+    method: String,
+    amount: f64,
+    note: Option<String>,
+    bank_account_id: Option<String>,
+) -> Result<(), ServerFnError> {
+    use crate::db::{fetch_one, query, transaction};
+    use crate::db_helpers::{sq, sq_f64, sq_opt};
+    use crate::models::{Purchase, SupplierPayment};
+    use crate::server::guard::require_permission;
+
+    require_permission(&user_id, &company_id, "payments.manage").await?;
+    if !PAYMENT_METHODS.iter().any(|(m, _)| *m == method) {
+        return Err(ServerFnError::new("Невалиден метод на плащане."));
+    }
+    if !amount.is_finite() || amount <= 0.0 {
+        return Err(ServerFnError::new("Невалидна сума."));
+    }
+    let purchase: Purchase = fetch_one(&format!(
+        "SELECT * FROM ONLY type::thing({})",
+        sq(&purchase_id)
+    ))
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
+    if purchase.status != "received" {
+        return Err(ServerFnError::new("Доставката не е приета."));
+    }
+    let balance = crate::models::round2(purchase.total - purchase.paid_total);
+    if balance <= 0.0 {
+        return Err(ServerFnError::new("Доставката няма непокрито салдо."));
+    }
+    if amount > balance + 0.001 {
+        return Err(ServerFnError::new(format!(
+            "Сумата надвишава салдото от {:.2} €.",
+            balance
+        )));
+    }
+
+    let bank: (Option<String>, Option<String>, Option<String>) = match &bank_account_id {
+        Some(b) if !b.is_empty() => {
+            let rows = query(&format!(
+                "SELECT name, iban, bic FROM ONLY type::thing({})",
+                sq(b)
+            ))
+            .await
+            .map_err(ServerFnError::new)?;
+            let row = rows.first();
+            (
+                row.and_then(|v| v.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+                row.and_then(|v| v.get("iban")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+                row.and_then(|v| v.get("bic")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+            )
+        }
+        _ => (None, None, None),
+    };
+
+    let payment = SupplierPayment {
+        id: None,
+        purchase_id: purchase_id.clone(),
+        supplier_id: purchase.supplier_id.clone(),
+        method: method.clone(),
+        amount,
+        note,
+        bank_account_name: bank.0.clone(),
+        bank_account_iban: bank.1.clone(),
+        created_at: None,
+    };
+    let bank_id_part = match &bank_account_id {
+        Some(b) if !b.is_empty() => format!("bank_account_id = type::thing({})", sq(b)),
+        _ => "bank_account_id = NONE".to_string(),
+    };
+    let statements = vec![
+        format!(
+            "CREATE supplier_payment SET purchase_id = type::thing({}), supplier_id = {}, method = {}, amount = {}, note = {}, {}, bank_account_name = {}, bank_account_iban = {}, created_at = time::now()",
+            sq(&payment.purchase_id),
+            match &payment.supplier_id {
+                Some(s) if !s.is_empty() => format!("type::thing({})", sq(s)),
+                _ => "NONE".to_string(),
+            },
+            sq(&payment.method),
+            sq_f64(payment.amount),
+            sq_opt(&payment.note),
+            bank_id_part,
+            sq_opt(&payment.bank_account_name),
+            sq_opt(&payment.bank_account_iban)
+        ),
+        format!(
+            "UPDATE type::thing({}) SET paid_total = {}",
+            sq(&purchase_id),
+            sq_f64(crate::models::round2(purchase.paid_total + amount))
+        ),
+    ];
+    transaction(statements).await.map_err(ServerFnError::new)?;
+    Ok(())
+}
+
+#[component]
+pub fn Payments() -> Element {
+    let mut tick = use_signal(|| 0u32);
+    let mut error = use_signal(|| None::<String>);
+    let mut notice = use_signal(|| None::<String>);
+    let mut customer_filter = use_signal(|| String::new());
+    let mut show_pay = use_signal(|| false);
+    let mut pay_row = use_signal(|| None::<OutstandingRow>);
+    let mut pay_amount = use_signal(|| String::new());
+    let mut pay_method = use_signal(|| "cash".to_string());
+    let mut pay_note = use_signal(|| String::new());
+    let mut paying = use_signal(|| false);
+    let mut selected = use_signal(Vec::<String>::new);
+    let mut group_open = use_signal(|| false);
+    let mut group_amount = use_signal(String::new);
+    let mut group_method = use_signal(|| "cash".to_string());
+    let mut group_note = use_signal(String::new);
+    let mut adv_open = use_signal(|| false);
+    let mut adv_customer = use_signal(String::new);
+    let mut adv_amount = use_signal(String::new);
+    let mut adv_method = use_signal(|| "cash".to_string());
+    let mut adv_note = use_signal(String::new);
+    let mut apply_target = use_signal(|| None::<CustomerAdvance>);
+    let mut apply_sale = use_signal(String::new);
+
+    let user_id = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone()).unwrap_or_default();
+    let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
+    let shop_id = CURRENT_SHOP_ID.read().clone().unwrap_or_default();
+
+    let h_user = user_id.clone();
+    let h_company = company_id.clone();
+    let h_cust = customer_filter();
+    let data = use_server_future(move || {
+        let _ = tick();
+        let uid = h_user.clone();
+        let cid = h_company.clone();
+        let cust = h_cust.clone();
+        async move {
+            if cid.is_empty() {
+                return Ok((String::new(), vec![]));
+            }
+            let cust = if cust.is_empty() { None } else { Some(cust) };
+            fetch_outstanding(uid, cid, cust).await
+        }
+    })?;
+
+    let c_user = user_id.clone();
+    let c_company = company_id.clone();
+    let customers = use_server_future(move || {
+        let _ = tick();
+        let uid = c_user.clone();
+        let cid = c_company.clone();
+        async move {
+            if cid.is_empty() { return Ok(vec![]); }
+            fetch_customers(uid, cid).await
+        }
+    })?;
+
+    let a_user = user_id.clone();
+    let a_company = company_id.clone();
+    let a_cust = customer_filter();
+    let advances = use_server_future(move || {
+        let _ = tick();
+        let uid = a_user.clone();
+        let cid = a_company.clone();
+        let cust = a_cust.clone();
+        async move {
+            if cid.is_empty() { return Ok(vec![]); }
+            let cust = if cust.is_empty() { None } else { Some(cust) };
+            fetch_advances(uid, cid, cust).await
+        }
+    })?;
+
+    if company_id.is_empty() {
+        return rsx! {
+            h1 { "Разплащания" }
+            Alert { message: "Изберете фирма от страничното меню.".to_string(), alert_type: Some("warning".to_string()) }
+        };
+    }
+
+    let customer_options: Vec<(String, String)> = match &*customers.read() {
+        Some(Ok(list)) => list
+            .iter()
+            .map(|c| (c.id.clone().unwrap_or_default(), c.name.clone()))
+            .collect(),
+        _ => vec![],
+    };
+
+    let (today, rows) = match &*data.read() {
+        Some(Ok((t, list))) => (t.clone(), list.clone()),
+        _ => (String::new(), vec![]),
+    };
+    let positive: Vec<&OutstandingRow> = rows.iter().filter(|r| r.balance > 0.0).collect();
+    let visible: Vec<&OutstandingRow> = positive.clone();
+    let total_balance: f64 = {
+        let v = crate::models::round2(positive.iter().map(|r| r.balance).sum());
+        if v.abs() < 0.005 { 0.0 } else { v }
+    };
+    let overdue_count = positive
+        .iter()
+        .filter(|r| {
+            r.due_date
+                .as_deref()
+                .map(|d| d.len() >= 10 && &d[..10] < today.as_str())
+                .unwrap_or(false)
+        })
+        .count();
+    let selected_total = {
+        let sel = selected();
+        let v: f64 = positive
+            .iter()
+            .filter(|r| sel.contains(&r.id.clone().unwrap_or_default()))
+            .map(|r| r.balance)
+            .sum();
+        crate::models::round2(v)
+    };
+    let selected_count = selected().len();
+    let advance_list: Vec<CustomerAdvance> = match &*advances.read() {
+        Some(Ok(list)) => list.clone(),
+        _ => vec![],
+    };
+    let apply_docs: Vec<OutstandingRow> = match apply_target() {
+        Some(adv) => positive
+            .iter()
+            .filter(|r| r.customer_id == adv.customer_id)
+            .map(|r| (*r).clone())
+            .collect(),
+        None => vec![],
+    };
+    let apply_amount = {
+        let selected_sale = apply_sale();
+        apply_target()
+            .as_ref()
+            .and_then(|adv| {
+                positive
+                    .iter()
+                    .find(|r| r.id.as_deref() == Some(selected_sale.as_str()))
+                    .map(|r| crate::models::round2(adv.remaining.min(r.balance)))
+            })
+            .unwrap_or(0.0)
+    };
+
+    let p_user = user_id.clone();
+    let p_company = company_id.clone();
+    let p_shop = shop_id.clone();
+    let on_save_payment = move |_| {
+        let uid = p_user.clone();
+        let cid = p_company.clone();
+        let sid_shop = p_shop.clone();
+        let row = match pay_row() {
+            Some(r) => r,
+            None => return,
+        };
+        let amount = pay_amount().replace(',', ".").parse::<f64>().unwrap_or(0.0);
+        let method = pay_method();
+        let note = pay_note();
+        let note = if note.trim().is_empty() { None } else { Some(note) };
+        paying.set(true);
+        error.set(None);
+        spawn(async move {
+            let sid = row.id.clone().unwrap_or_default();
+            match record_payment(uid, cid, sid_shop, sid, method, amount, note).await {
+                Ok(()) => {
+                    paying.set(false);
+                    show_pay.set(false);
+                    notice.set(Some("Плащането е записано.".to_string()));
+                    tick += 1;
+                }
+                Err(e) => {
+                    paying.set(false);
+                    error.set(Some(e.to_string()));
+                }
+            }
+        });
+    };
+
+    let g_user = user_id.clone();
+    let g_company = company_id.clone();
+    let g_shop = shop_id.clone();
+    let on_group_save = move |_| {
+        let uid = g_user.clone();
+        let cid = g_company.clone();
+        let sid_shop = g_shop.clone();
+        let ids = selected();
+        let amount = group_amount().replace(',', ".").parse::<f64>().unwrap_or(0.0);
+        let method = group_method();
+        let note = group_note();
+        let note = if note.trim().is_empty() { None } else { Some(note) };
+        error.set(None);
+        spawn(async move {
+            match record_group_payment(uid, cid, sid_shop, ids, method, amount, note).await {
+                Ok(n) => {
+                    group_open.set(false);
+                    selected.set(vec![]);
+                    notice.set(Some(format!("Плащането е разпределено по {} документа.", n)));
+                    tick += 1;
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
+
+    let ad_user = user_id.clone();
+    let ad_company = company_id.clone();
+    let ad_shop = shop_id.clone();
+    let on_save_advance = move |_| {
+        let uid = ad_user.clone();
+        let cid = ad_company.clone();
+        let sid_shop = ad_shop.clone();
+        let cust = adv_customer();
+        let amount = adv_amount().replace(',', ".").parse::<f64>().unwrap_or(0.0);
+        let method = adv_method();
+        let note = adv_note();
+        let note = if note.trim().is_empty() { None } else { Some(note) };
+        if cust.is_empty() {
+            error.set(Some("Изберете клиент.".to_string()));
+            return;
+        }
+        error.set(None);
+        spawn(async move {
+            match record_advance(uid, cid, sid_shop, cust, method, amount, note).await {
+                Ok(()) => {
+                    adv_open.set(false);
+                    adv_amount.set(String::new());
+                    adv_note.set(String::new());
+                    notice.set(Some("Авансът е записан.".to_string()));
+                    tick += 1;
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
+
+    let ap_user = user_id.clone();
+    let ap_company = company_id.clone();
+    let on_apply_advance = move |_| {
+        let uid = ap_user.clone();
+        let cid = ap_company.clone();
+        let adv = match apply_target() {
+            Some(a) => a,
+            None => return,
+        };
+        let adv_id = adv.id.clone().unwrap_or_default();
+        let sale_id = apply_sale();
+        if sale_id.is_empty() {
+            error.set(Some("Изберете документ.".to_string()));
+            return;
+        }
+        error.set(None);
+        spawn(async move {
+            match apply_advance(uid, cid, adv_id, sale_id).await {
+                Ok(amount) => {
+                    apply_target.set(None);
+                    notice.set(Some(format!("Авансът е приложен: {:.2} €.", amount)));
+                    tick += 1;
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
+
+    rsx! {
+        h1 { "Разплащания" }
+        if let Some(err) = error() {
+            Alert { message: err, alert_type: Some("danger".to_string()) }
+        }
+        if let Some(n) = notice() {
+            Alert { message: n, alert_type: Some("success".to_string()) }
+        }
+
+        div { style: "display: flex; gap: 16px; margin-bottom: 16px; flex-wrap: wrap;",
+            div { style: "background: #fff; border-radius: 10px; padding: 16px 20px; border-top: 3px solid #e67e22; min-width: 180px;",
+                div { style: "font-size: 12px; color: #7f8c8d; text-transform: uppercase; letter-spacing: 1px;", "Непокрито салдо" }
+                div { style: "font-size: 26px; font-weight: 800; color: #e67e22;", "{total_balance:.2} €" }
+            }
+            div { style: "background: #fff; border-radius: 10px; padding: 16px 20px; border-top: 3px solid #3498db; min-width: 160px;",
+                div { style: "font-size: 12px; color: #7f8c8d; text-transform: uppercase; letter-spacing: 1px;", "Документи" }
+                div { style: "font-size: 26px; font-weight: 800; color: #2c3e50;", "{positive.len()}" }
+            }
+            div { style: "background: #fff; border-radius: 10px; padding: 16px 20px; border-top: 3px solid #e74c3c; min-width: 160px;",
+                div { style: "font-size: 12px; color: #7f8c8d; text-transform: uppercase; letter-spacing: 1px;", "Просрочени" }
+                div { style: "font-size: 26px; font-weight: 800; color: #e74c3c;", "{overdue_count}" }
+            }
+        }
+
+        Card {
+            div { style: "display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; align-items: flex-end;",
+                div { style: "min-width: 220px;",
+                    label { class: "form-label", "Клиент" }
+                    select {
+                        class: "form-input",
+                        value: "{customer_filter}",
+                        onchange: move |e| { customer_filter.set(e.value()); tick += 1; },
+                        option { value: "", "Всички клиенти" }
+                        for (cid, cname) in customer_options.iter() {
+                            option { value: "{cid}", selected: customer_filter() == *cid, "{cname}" }
+                        }
+                    }
+                }
+                div { style: "font-size: 12px; color: #7f8c8d;", "Датата на падеж се сравнява с днес ({today})" }
+            }
+            match &*data.read() {
+                Some(Ok((_, _))) => rsx! {
+                    if !selected().is_empty() {
+                        div { style: "display: flex; gap: 12px; align-items: center; background: #eef6ff; border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; font-size: 13px;",
+                            span { "Избрани: {selected_count} документа · {selected_total:.2} €" }
+                            Button {
+                                text: "Групово плащане".to_string(),
+                                variant: Some("primary".to_string()),
+                                onclick: move |_| {
+                                    group_amount.set(format!("{:.2}", selected_total));
+                                    group_method.set("cash".to_string());
+                                    group_note.set(String::new());
+                                    error.set(None);
+                                    group_open.set(true);
+                                }
+                            }
+                            Button {
+                                text: "Изчисти".to_string(),
+                                variant: Some("secondary".to_string()),
+                                onclick: move |_| selected.set(vec![])
+                            }
+                        }
+                    }
+                    if visible.is_empty() {
+                        p { style: "color: #7f8c8d;", "Няма документи с непокрито салдо." }
+                    } else {
+                        div { style: "overflow-x: auto;",
+                            table { class: "table",
+                                thead { tr {
+                                    th { "Избор" }
+                                    th { "Клиент" } th { "Документ" } th { "Дата" } th { "Падеж" }
+                                    th { "Общо" } th { "Платено" } th { "Остатък" } th { "Статус" } th { "Действие" }
+                                } }
+                                tbody {
+                                    for r in visible.iter() {
+                                        {
+                                            let sid = r.id.clone().unwrap_or_default();
+                                            let row = (*r).clone();
+                                            let sid_sel = sid.clone();
+                                            let checked = selected().contains(&sid);
+                                            let overdue = r.due_date.as_deref()
+                                                .map(|d| d.len() >= 10 && &d[..10] < today.as_str())
+                                                .unwrap_or(false);
+                                            rsx! {
+                                                tr { key: "{sid}",
+                                                    td {
+                                                        input {
+                                                            r#type: "checkbox",
+                                                            checked: checked,
+                                                            onchange: move |_| {
+                                                                let mut list = selected();
+                                                                if let Some(pos) = list.iter().position(|x| *x == sid_sel) {
+                                                                    list.remove(pos);
+                                                                } else {
+                                                                    list.push(sid_sel.clone());
+                                                                }
+                                                                selected.set(list);
+                                                            }
+                                                        }
+                                                    }
+                                                    td { "{r.customer_name.clone().unwrap_or_default()}" }
+                                                    td { "№{r.number}" }
+                                                    td { "{r.created_at.clone().unwrap_or_default().get(0..10).unwrap_or_default()}" }
+                                                    td {
+                                                        if overdue {
+                                                            span { style: "color: #e74c3c; font-weight: 600;", "{r.due_date.clone().unwrap_or_default().get(0..10).unwrap_or_default()}" }
+                                                        } else {
+                                                            span { "{r.due_date.clone().unwrap_or_default().get(0..10).unwrap_or_default()}" }
+                                                        }
+                                                    }
+                                                    td { "{r.total:.2} €" }
+                                                    td { "{r.paid_total:.2} €" }
+                                                    td { strong { "{r.balance:.2} €" } }
+                                                    td {
+                                                        if r.payment_status == "partial" {
+                                                            span { style: "background: #f39c12; color: #fff; border-radius: 4px; padding: 2px 8px; font-size: 11px;", "Частично" }
+                                                        } else {
+                                                            span { style: "background: #e74c3c; color: #fff; border-radius: 4px; padding: 2px 8px; font-size: 11px;", "Неплатено" }
+                                                        }
+                                                    }
+                                                    td {
+                                                        Button {
+                                                            text: "Плащане".to_string(),
+                                                            variant: Some("primary".to_string()),
+                                                            onclick: move |_| {
+                                                                pay_row.set(Some(row.clone()));
+                                                                pay_amount.set(format!("{:.2}", row.balance));
+                                                                pay_method.set("cash".to_string());
+                                                                pay_note.set(String::new());
+                                                                error.set(None);
+                                                                show_pay.set(true);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(Err(e)) => rsx! { Alert { message: e.to_string(), alert_type: Some("danger".to_string()) } },
+                None => rsx! { LoadingSpinner {} },
+            }
+        }
+
+        Card {
+            div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;",
+                h3 { style: "margin: 0;", "Аванси по клиент" }
+                Button {
+                    text: "Нов аванс".to_string(),
+                    variant: Some("primary".to_string()),
+                    onclick: move |_| {
+                        adv_customer.set(customer_filter());
+                        adv_amount.set(String::new());
+                        adv_method.set("cash".to_string());
+                        adv_note.set(String::new());
+                        error.set(None);
+                        adv_open.set(true);
+                    }
+                }
+            }
+            match &*advances.read() {
+                Some(Ok(_)) => rsx! {
+                    if advance_list.is_empty() {
+                        p { style: "color: #7f8c8d;", "Няма неразпределени аванси." }
+                    } else {
+                        div { style: "overflow-x: auto;",
+                            table { class: "table",
+                                thead { tr {
+                                    th { "Клиент" } th { "Метод" } th { "Аванс" } th { "Остава" }
+                                    th { "Бележка" } th { "Дата" } th { "" }
+                                } }
+                                tbody {
+                                    for adv in advance_list.iter() {
+                                        {
+                                            let aid = adv.id.clone().unwrap_or_default();
+                                            let adv_row = adv.clone();
+                                            let first_sale = positive
+                                                .iter()
+                                                .find(|r| r.customer_id == adv.customer_id)
+                                                .map(|r| r.id.clone().unwrap_or_default())
+                                                .unwrap_or_default();
+                                            rsx! {
+                                                tr { key: "{aid}",
+                                                    td { "{adv.customer_name.clone().unwrap_or_default()}" }
+                                                    td { "{method_label(&adv.method)}" }
+                                                    td { "{adv.amount:.2} €" }
+                                                    td { strong { "{adv.remaining:.2} €" } }
+                                                    td { "{adv.note.clone().unwrap_or_default()}" }
+                                                    td { "{adv.created_at.clone().unwrap_or_default().get(0..10).unwrap_or_default()}" }
+                                                    td {
+                                                        Button {
+                                                            text: "Приложи".to_string(),
+                                                            variant: Some("secondary".to_string()),
+                                                            onclick: move |_| {
+                                                                apply_sale.set(first_sale.clone());
+                                                                apply_target.set(Some(adv_row.clone()));
+                                                                error.set(None);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(Err(e)) => rsx! { Alert { message: e.to_string(), alert_type: Some("danger".to_string()) } },
+                None => rsx! { LoadingSpinner {} },
+            }
+        }
+
+        Modal {
+            is_open: show_pay(),
+            title: "Плащане по документ".to_string(),
+            on_close: move |_| show_pay.set(false),
+            if let Some(row) = pay_row() {
+                div { style: "background: #f8f9fa; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px;",
+                    div { "Документ №{row.number} · {row.customer_name.clone().unwrap_or_default()}" }
+                    div { style: "display: flex; justify-content: space-between; margin-top: 4px;",
+                        span { "Остатък" } strong { "{row.balance:.2} €" }
+                    }
+                }
+            }
+            div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px;",
+                TextInput { label: "Сума (EUR)".to_string(), value: pay_amount, input_type: Some("number".to_string()), required: true }
+                SelectInput {
+                    label: "Метод".to_string(),
+                    value: pay_method,
+                    options: PAYMENT_METHODS.iter().map(|(m, l)| (m.to_string(), l.to_string())).collect(),
+                }
+            }
+            TextInput { label: "Бележка".to_string(), value: pay_note }
+            div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
+                Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_pay.set(false) }
+                Button { text: "Запиши плащането".to_string(), variant: Some("primary".to_string()), disabled: Some(paying()), onclick: on_save_payment }
+            }
+        }
+
+        Modal {
+            is_open: group_open(),
+            title: "Групово плащане".to_string(),
+            on_close: move |_| group_open.set(false),
+            div { style: "background: #f8f9fa; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px;",
+                div { "Избрани документи: {selected_count}" }
+                div { style: "display: flex; justify-content: space-between; margin-top: 4px;",
+                    span { "Общ остатък" } strong { "{selected_total:.2} €" }
+                }
+                div { style: "color: #7f8c8d; margin-top: 4px;", "Сумата се разпределя по най-старите документи първи." }
+            }
+            div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px;",
+                TextInput { label: "Сума (EUR)".to_string(), value: group_amount, input_type: Some("number".to_string()), required: true }
+                SelectInput {
+                    label: "Метод".to_string(),
+                    value: group_method,
+                    options: PAYMENT_METHODS.iter().map(|(m, l)| (m.to_string(), l.to_string())).collect(),
+                }
+            }
+            TextInput { label: "Бележка".to_string(), value: group_note }
+            div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
+                Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| group_open.set(false) }
+                Button { text: "Разпредели".to_string(), variant: Some("primary".to_string()), onclick: on_group_save }
+            }
+        }
+
+        Modal {
+            is_open: adv_open(),
+            title: "Нов аванс".to_string(),
+            on_close: move |_| adv_open.set(false),
+            div { class: "form-group",
+                label { class: "form-label", "Клиент" }
+                select {
+                    class: "form-input",
+                    onchange: move |e| adv_customer.set(e.value()),
+                    option { value: "", selected: adv_customer().is_empty(), "— изберете —" }
+                    for (cid, cname) in customer_options.iter() {
+                        option { value: "{cid}", selected: adv_customer() == *cid, "{cname}" }
+                    }
+                }
+            }
+            div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px;",
+                TextInput { label: "Сума (EUR)".to_string(), value: adv_amount, input_type: Some("number".to_string()), required: true }
+                SelectInput {
+                    label: "Метод".to_string(),
+                    value: adv_method,
+                    options: PAYMENT_METHODS.iter().map(|(m, l)| (m.to_string(), l.to_string())).collect(),
+                }
+            }
+            TextInput { label: "Бележка".to_string(), value: adv_note }
+            div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
+                Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| adv_open.set(false) }
+                Button { text: "Запиши аванса".to_string(), variant: Some("primary".to_string()), onclick: on_save_advance }
+            }
+        }
+
+        Modal {
+            is_open: apply_target().is_some(),
+            title: "Прилагане на аванс".to_string(),
+            on_close: move |_| apply_target.set(None),
+            if let Some(adv) = apply_target() {
+                div { style: "background: #f8f9fa; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px;",
+                    div { "{adv.customer_name.clone().unwrap_or_default()} · {method_label(&adv.method)}" }
+                    div { style: "display: flex; justify-content: space-between; margin-top: 4px;",
+                        span { "Остава от аванса" } strong { "{adv.remaining:.2} €" }
+                    }
+                }
+                div { class: "form-group",
+                    label { class: "form-label", "Документ" }
+                    select {
+                        class: "form-input",
+                        onchange: move |e| apply_sale.set(e.value()),
+                        if apply_docs.is_empty() {
+                            option { value: "", "— няма документи с остатък —" }
+                        } else {
+                            for r in apply_docs.iter() {
+                                {
+                                    let rid = r.id.clone().unwrap_or_default();
+                                    rsx! {
+                                        option {
+                                            value: "{rid}",
+                                            selected: apply_sale() == rid,
+                                            "№{r.number} · {r.balance:.2} €"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { style: "font-size: 14px; margin: 8px 0 16px;",
+                    "Ще се приложи: " strong { "{apply_amount:.2} €" }
+                }
+                div { style: "display: flex; gap: 10px; justify-content: flex-end;",
+                    Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| apply_target.set(None) }
+                    Button { text: "Приложи".to_string(), variant: Some("primary".to_string()), onclick: on_apply_advance }
+                }
+            }
+        }
+    }
+}
+
+fn method_label(method: &str) -> String {
+    PAYMENT_METHODS
+        .iter()
+        .find(|(m, _)| *m == method)
+        .map(|(_, l)| l.to_string())
+        .unwrap_or_else(|| method.to_string())
+}
