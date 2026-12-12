@@ -363,24 +363,9 @@ fn AppLayout() -> Element {
         .unwrap_or_else(|| "Гост".to_string());
 
     if user.is_none() {
-        // If a session token exists (signal or localStorage), we are still validating it server-side.
-        #[cfg(feature = "web")]
-        let token_pending = SESSION_TOKEN.peek().is_some()
-            || web_sys::window()
-                .and_then(|w| w.local_storage().ok().flatten())
-                .and_then(|s| s.get_item("skpos_token").ok().flatten())
-                .is_some();
-        #[cfg(not(feature = "web"))]
-        let token_pending = false;
-
-        if token_pending {
-            return rsx! {
-                div { style: "display: flex; align-items: center; justify-content: center; min-height: 100vh;",
-                    p { style: "color: #7f8c8d;", "Проверка на сесията..." }
-                }
-            };
-        }
-
+        // NB: must render identically during SSR and client hydration (no localStorage reads here),
+        // otherwise dioxus hydration panics on reload. The resume_session effect in App() swaps this
+        // for the real layout as soon as the token is validated.
         return rsx! {
             div { style: "display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; gap: 16px;",
                 p { style: "color: #7f8c8d;", "Нужен е вход в системата." }
