@@ -472,6 +472,7 @@ pub fn Documents() -> Element {
             is_open: show_form(),
             title: "Нов документ".to_string(),
             on_close: move |_| show_form.set(false),
+            max_width: 1280,
             div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px;",
                 SelectInput {
                     label: "Вид документ".to_string(),
@@ -568,7 +569,7 @@ pub fn Documents() -> Element {
                     },
                 }
                 if !matches.is_empty() {
-                    div { style: "border: 1px solid #e1e8ed; border-radius: 6px; margin-top: 4px; max-height: 180px; overflow-y: auto;",
+                    div { style: "border: 1px solid #e1e8ed; border-radius: 6px; margin-top: 4px; max-height: 180px; overflow: auto;",
                         for p in matches.iter() {
                             {
                                 let pid = p.id.clone().unwrap_or_default();

@@ -213,6 +213,9 @@ pub fn Modal(
     is_open: bool,
     title: String,
     on_close: EventHandler<MouseEvent>,
+    /// Max width of the dialog in px (default 600). Wide forms (documents, POS) pass e.g. 1200.
+    #[props(default = 600)]
+    max_width: u32,
     children: Element,
 ) -> Element {
     if !is_open {
@@ -227,7 +230,7 @@ pub fn Modal(
                 onclick: move |e| on_close.call(e)
             }
             div {
-                style: "position: relative; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.03), 0 10px 20px rgba(0,0,0,0.05), 0 25px 50px rgba(0,0,0,0.1); width: 90%; max-width: 600px; max-height: 90vh; overflow-y: auto; z-index: 1060; border: 1px solid rgba(0,0,0,0.04);",
+                style: "position: relative; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.03), 0 10px 20px rgba(0,0,0,0.05), 0 25px 50px rgba(0,0,0,0.1); width: 95%; max-width: {max_width}px; max-height: 90vh; overflow-y: auto; z-index: 1060; border: 1px solid rgba(0,0,0,0.04);",
                 div {
                     style: "padding: 20px 24px; border-bottom: 1px solid rgba(0,0,0,0.05); display: flex; justify-content: space-between; align-items: center;",
                     h4 { style: "margin: 0; color: #1a252f; font-weight: 600;", "{title}" }
