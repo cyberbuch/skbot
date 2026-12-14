@@ -401,6 +401,7 @@ pub fn TableOrder(id: String) -> Element {
                     track_stock: track,
                     unit_coeff: if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
                     unit_name: l.unit_name.clone(),
+                    serial: l.serial.clone(),
                 }
             }).collect();
             cart.set(loaded);
@@ -424,6 +425,7 @@ pub fn TableOrder(id: String) -> Element {
                 track_stock: p.track_stock && !p.is_service,
                 unit_coeff: 1.0,
                 unit_name: p.unit_name.clone().unwrap_or_default(),
+                serial: None,
             });
         }
         cart.set(list);
@@ -467,6 +469,7 @@ pub fn TableOrder(id: String) -> Element {
             track_stock: l.track_stock,
             unit_coeff: l.unit_coeff,
             unit_name: l.unit_name.clone(),
+            serials: l.serial.clone().into_iter().collect(),
         }).collect();
         error.set(None);
         notice.set(None);

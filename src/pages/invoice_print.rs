@@ -14,7 +14,7 @@ async fn fetch_invoice_data(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_one;
 
-    let data = crate::pages::receipt::fetch_receipt(user_id, company_id, sale_id.clone()).await?;
+    let data = crate::pages::receipt::fetch_receipt(__sess_token.clone(), company_id, sale_id.clone()).await?;
     let original = match data.sale.original_sale_id.as_deref().filter(|s| !s.is_empty()) {
         Some(oid) => fetch_one(
             "SELECT * FROM ONLY type::record($oid)",
@@ -37,7 +37,7 @@ fn group_lines(lines: &[crate::models::SaleLine]) -> Vec<crate::models::SaleLine
     let mut order: Vec<String> = Vec::new();
     let mut map: std::collections::HashMap<String, crate::models::SaleLine> = std::collections::HashMap::new();
     for l in lines {
-        let key = format!("{}|{}|{}|{}", l.product_id.clone().unwrap_or_default(), l.unit_price, l.discount_pct, l.vat_rate);
+        let key = format!("{}|{}|{}|{}|{}", l.product_id.clone().unwrap_or_default(), l.unit_price, l.discount_pct, l.vat_rate, l.serial.clone().unwrap_or_default());
         match map.get_mut(&key) {
             Some(g) => {
                 g.qty += l.qty;
@@ -212,7 +212,12 @@ pub fn InvoicePrint(id: String) -> Element {
                                         rsx! {
                                             tr {
                                                 td { style: "border: 1px solid #999; padding: 6px;", "{i + 1}" }
-                                                td { style: "border: 1px solid #999; padding: 6px;", "{l.product_name}" }
+                                                td { style: "border: 1px solid #999; padding: 6px;",
+                                                    div { "{l.product_name}" }
+                                                    if let Some(sn) = &l.serial {
+                                                        div { style: "font-size: 10px; color: #555;", "S/N: {sn}" }
+                                                    }
+                                                }
                                                 td { style: "border: 1px solid #999; padding: 6px; text-align: right;", "{l.qty.abs():.3}" }
                                                 td { style: "border: 1px solid #999; padding: 6px; text-align: right;", "{unit_price:.2}" }
                                                 td { style: "border: 1px solid #999; padding: 6px; text-align: right;", "{cv(l.net_amount):.2}" }

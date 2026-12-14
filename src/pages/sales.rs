@@ -167,9 +167,11 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
             None => ("NONE".to_string(), None),
         };
         let norm_mode = crate::pricing::normalize_mode(&line.discount_mode);
+        let serial_val = line.serial.clone().filter(|s| !s.trim().is_empty());
         statements.push(format!(
-            "CREATE sale_line SET sale_id = $sale, product_id = {prod_sql}, product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net_amount, vat_amount = $l{j}_vat_amount, total = $l{j}_total"
+            "CREATE sale_line SET sale_id = $sale, product_id = {prod_sql}, product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net_amount, vat_amount = $l{j}_vat_amount, total = $l{j}_total, serial = $l{j}_serial"
         ));
+        tx_params.push((format!("l{j}_serial"), bind_ref(&serial_val)));
         tx_params.push((format!("l{j}_product_name"), bind_ref(&line.product_name)));
         tx_params.push((format!("l{j}_qty"), bind_ref(&(-line.qty))));
         tx_params.push((format!("l{j}_unit_price"), bind_ref(&line.unit_price)));
@@ -183,6 +185,11 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
         if let Some(pid) = line.product_id.as_deref().filter(|p| !p.is_empty()) {
             if let Some(p) = prod_bind {
                 tx_params.push((format!("l{j}_product_id"), bind_ref(&p)));
+            }
+            if serial_val.is_some() {
+                statements.push(format!(
+                    "UPDATE serial SET status = 'in_stock', sale_id = NONE, sold_at = NONE, warranty_until = NONE WHERE serial = $l{j}_serial AND product_id = type::record($l{j}_product_id) AND shop_id = type::record($orig_shop_id) AND status = 'sold'"
+                ));
             }
             let prod = query(
                 "SELECT track_stock, is_service FROM ONLY type::record($pid)",
@@ -387,6 +394,7 @@ pub fn Sales() -> Element {
                             track_stock: false,
                             unit_coeff: if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
                             unit_name: l.unit_name.clone(),
+                            serials: l.serial.clone().into_iter().collect(),
                         })
                         .collect();
                     edit_lines.set(ls);
@@ -474,6 +482,7 @@ pub fn Sales() -> Element {
                 track_stock: p.track_stock && !p.is_service,
                 unit_coeff: 1.0,
                 unit_name: p.unit_name.clone().unwrap_or_default(),
+                serials: vec![],
             });
             edit_lines.set(ls);
             add_pid.set(String::new());

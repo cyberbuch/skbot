@@ -112,6 +112,9 @@ async fn save_product(
     nominal_qty: f64,
     track_stock: bool,
     is_service: bool,
+    track_serial: bool,
+    warranty_months: f64,
+    service_companies: Option<String>,
     image: Option<String>,
 ) -> Result<(), ServerFnError> {
     let __sess_token = user_id.clone();
@@ -129,6 +132,9 @@ async fn save_product(
     }
     if !min_qty.is_finite() || min_qty < 0.0 || !nominal_qty.is_finite() || nominal_qty < 0.0 {
         return Err(ServerFnError::new("Минималното и номиналното количество трябва да са неотрицателни числа."));
+    }
+    if !warranty_months.is_finite() || warranty_months < 0.0 {
+        return Err(ServerFnError::new("Гаранционният срок трябва да е неотрицателно число."));
     }
     if !VAT_RATES.iter().any(|(r, _)| *r == vat_rate) {
         return Err(ServerFnError::new("Невалидна ДДС ставка."));
@@ -171,9 +177,11 @@ async fn save_product(
         None => "second_unit_id = NONE",
     };
     let coeff = if unit_coeff.is_finite() && unit_coeff > 0.0 { unit_coeff } else { 1.0 };
+    let track_serial = track_serial && !is_service;
+    let track_stock = track_stock || track_serial;
 
     let fields = format!(
-        "company_id = type::record($company_id), name = $name, sku = $sku, barcode = $barcode, {}, {}, {}, unit_coeff = $unit_coeff, vat_rate = $vat_rate, price = $price, purchase_price = $purchase_price, min_qty = $min_qty, nominal_qty = $nominal_qty, track_stock = $track_stock, is_service = $is_service, image = $image, is_active = true",
+        "company_id = type::record($company_id), name = $name, sku = $sku, barcode = $barcode, {}, {}, {}, unit_coeff = $unit_coeff, vat_rate = $vat_rate, price = $price, purchase_price = $purchase_price, min_qty = $min_qty, nominal_qty = $nominal_qty, track_stock = $track_stock, is_service = $is_service, track_serial = $track_serial, warranty_months = $warranty_months, service_companies = $service_companies, image = $image, is_active = true",
         cat_part, unit_part, second_unit_part
     );
     let (sql, binds) = match id {
@@ -196,6 +204,9 @@ async fn save_product(
                 "nominal_qty" => nominal_qty,
                 "track_stock" => track_stock,
                 "is_service" => is_service,
+                "track_serial" => track_serial,
+                "warranty_months" => warranty_months,
+                "service_companies" => service_companies.clone().filter(|s| !s.trim().is_empty()),
                 "image" => image.clone().filter(|s| !s.trim().is_empty()),
             },
         ),
@@ -217,6 +228,9 @@ async fn save_product(
                 "nominal_qty" => nominal_qty,
                 "track_stock" => track_stock,
                 "is_service" => is_service,
+                "track_serial" => track_serial,
+                "warranty_months" => warranty_months,
+                "service_companies" => service_companies.clone().filter(|s| !s.trim().is_empty()),
                 "image" => image.clone().filter(|s| !s.trim().is_empty()),
             },
         ),
@@ -265,6 +279,9 @@ pub fn Products() -> Element {
     let mut nominal_qty = use_signal(|| String::new());
     let mut track_stock = use_signal(|| true);
     let mut is_service = use_signal(|| false);
+    let mut track_serial = use_signal(|| false);
+    let mut warranty_months = use_signal(|| "0".to_string());
+    let mut service_companies = use_signal(|| String::new());
     let mut image = use_signal(|| String::new());
 
     let user_id = crate::auth::sess_token();
@@ -320,12 +337,14 @@ pub fn Products() -> Element {
             purchase_price().replace(',', ".").parse::<f64>().unwrap_or(0.0),
             min_qty().replace(',', ".").parse::<f64>().unwrap_or(0.0),
             nominal_qty().replace(',', ".").parse::<f64>().unwrap_or(0.0),
-            track_stock(), is_service(), image(),
+            track_stock(), is_service(), track_serial(),
+            warranty_months().replace(',', ".").parse::<f64>().unwrap_or(0.0),
+            service_companies(), image(),
         );
         error.set(None);
         spawn(async move {
             let opt = |s: String| if s.trim().is_empty() { None } else { Some(s) };
-            match save_product(uid, cid, id, f.0, opt(f.1), opt(f.2), opt(f.3), opt(f.4), opt(f.5), f.6, f.7, f.8, f.9, f.10, f.11, f.12, f.13, opt(f.14)).await {
+            match save_product(uid, cid, id, f.0, opt(f.1), opt(f.2), opt(f.3), opt(f.4), opt(f.5), f.6, f.7, f.8, f.9, f.10, f.11, f.12, f.13, f.14, f.15, opt(f.16), opt(f.17)).await {
                 Ok(()) => { show_form.set(false); tick += 1; }
                 Err(e) => error.set(Some(e.to_string())),
             }
@@ -383,7 +402,8 @@ pub fn Products() -> Element {
                             second_unit_id.set(String::new()); unit_coeff.set("1".to_string());
                             vat_rate.set("20".to_string()); price.set(String::new()); purchase_price.set(String::new());
                             min_qty.set(String::new()); nominal_qty.set(String::new());
-                            track_stock.set(true); is_service.set(false);
+                            track_stock.set(true); is_service.set(false); track_serial.set(false);
+                            warranty_months.set("0".to_string()); service_companies.set(String::new());
                             image.set(String::new());
                             error.set(None); show_form.set(true);
                         }
@@ -463,6 +483,9 @@ pub fn Products() -> Element {
                                                                     nominal_qty.set(format!("{}", p_edit.nominal_qty));
                                                                     track_stock.set(p_edit.track_stock);
                                                                     is_service.set(p_edit.is_service);
+                                                                    track_serial.set(p_edit.track_serial);
+                                                                    warranty_months.set(format!("{}", p_edit.warranty_months));
+                                                                    service_companies.set(p_edit.service_companies.clone().unwrap_or_default());
                                                                     image.set(p_edit.image.clone().unwrap_or_default());
                                                                     error.set(None);
                                                                     show_form.set(true);
@@ -519,6 +542,13 @@ pub fn Products() -> Element {
             }
             CheckboxInput { label: "Следи наличност".to_string(), value: track_stock }
             CheckboxInput { label: "Услуга (без наличност)".to_string(), value: is_service }
+            CheckboxInput { label: "Следи серийни номера (S/N)".to_string(), value: track_serial }
+            if track_serial() {
+                div { style: "display: grid; grid-template-columns: 180px 1fr; gap: 0 16px;",
+                    TextInput { label: "Гаранция (месеци)".to_string(), value: warranty_months }
+                    TextInput { label: "Сервизни фирми (за гаранционната карта)".to_string(), value: service_companies }
+                }
+            }
             div { class: "form-group",
                 label { class: "form-label", "Картинка (показва се в касата за бърза ориентация)" }
                 if !image().is_empty() {

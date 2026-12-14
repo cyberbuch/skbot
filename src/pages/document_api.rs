@@ -168,6 +168,131 @@ pub async fn create_document(
         .ok_or_else(|| ServerFnError::new("Изберете обект."))?;
     let shop_key = record_key(&shop_id);
 
+    // Серийни номера: за продукти със S/N всяка редица изисква валиден сериен
+    // номер (при продажба/фактура се маркира 'sold', при кредитно известие се
+    // възстановява 'in_stock'; при планиращи документи само се записва).
+    let serial_products: std::collections::HashMap<String, (f64, Option<String>)> = query(
+        "SELECT id, track_serial, warranty_months, service_companies FROM product WHERE company_id = type::record($company_id)",
+        params!(company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .into_iter()
+    .filter(|r| r.get("track_serial").and_then(|v| v.as_bool()).unwrap_or(false))
+    .filter_map(|r| {
+        let id = r.get("id")?.as_str()?.to_string();
+        let wm = r.get("warranty_months").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let sc = r.get("service_companies").and_then(|v| v.as_str()).map(|s| s.to_string());
+        Some((id, (wm, sc)))
+    })
+    .collect();
+    let needs_serial_rows = !is_planning
+        && lines.iter().any(|l| serial_products.contains_key(&l.product_id));
+    let mut serial_rows: std::collections::HashMap<(String, String), (String, f64, Option<String>)> =
+        std::collections::HashMap::new();
+    if needs_serial_rows {
+        let status = if is_return { "sold" } else { "in_stock" };
+        let rows = query(
+            "SELECT id, product_id, serial, warranty_months, service_company FROM serial WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND status = $status",
+            params! { "company_id" => company_id.clone(), "shop_id" => shop_id.clone(), "status" => status.to_string() },
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+        for r in rows {
+            if let (Some(id), Some(pid), Some(sn)) = (
+                r.get("id").and_then(|v| v.as_str()),
+                r.get("product_id").and_then(|v| v.as_str()),
+                r.get("serial").and_then(|v| v.as_str()),
+            ) {
+                let wm = r.get("warranty_months").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let sc = r.get("service_company").and_then(|v| v.as_str()).map(|s| s.to_string());
+                serial_rows.insert((pid.to_string(), sn.to_string()), (id.to_string(), wm, sc));
+            }
+        }
+    }
+    // (сериен номер за запис, id на serial ред, warranty_until, месеци, сервизна фирма)
+    type DocSerialInfo = (Option<String>, Option<String>, Option<String>, f64, Option<String>);
+    let mut line_serial_info: Vec<DocSerialInfo> = vec![(None, None, None, 0.0, None); lines.len()];
+    let mut used_serials: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let today = crate::models::sofia_today();
+    for (j, l) in lines.iter().enumerate() {
+        let serial_in = l
+            .serial
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        if let Some((prod_months, prod_sc)) = serial_products.get(&l.product_id) {
+            let coeff = if l.unit_coeff.is_finite() && l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 };
+            let base_qty = round2(l.qty * coeff);
+            if (base_qty - 1.0).abs() > 1e-6 {
+                return Err(ServerFnError::new(format!(
+                    "Продукт със серийни номера се въвежда с количество 1 на ред: {}",
+                    l.name
+                )));
+            }
+            let sn = match serial_in.clone() {
+                Some(s) => s,
+                None if is_planning => String::new(),
+                None => {
+                    return Err(ServerFnError::new(format!(
+                        "Въведете сериен номер за „{}“.",
+                        l.name
+                    )))
+                }
+            };
+            if !sn.is_empty() && !used_serials.insert(sn.to_lowercase()) {
+                return Err(ServerFnError::new(format!(
+                    "Сериен номер {} е въведен повече от веднъж.",
+                    sn
+                )));
+            }
+            let mut info: DocSerialInfo = (
+                if sn.is_empty() { None } else { Some(sn.clone()) },
+                None,
+                None,
+                0.0,
+                None,
+            );
+            if !is_planning {
+                let (sid, row_months, row_sc) = serial_rows
+                    .get(&(l.product_id.clone(), sn.clone()))
+                    .cloned()
+                    .ok_or_else(|| {
+                        if is_return {
+                            ServerFnError::new(format!(
+                                "Продаден сериен номер {} не е намерен за връщане в този обект.",
+                                sn
+                            ))
+                        } else {
+                            ServerFnError::new(format!(
+                                "Серийният номер {} не е наличен в склада на обекта.",
+                                sn
+                            ))
+                        }
+                    })?;
+                if is_return {
+                    info = (Some(sn), Some(sid), None, row_months, row_sc);
+                } else {
+                    let months = if row_months > 0.0 { row_months } else { *prod_months };
+                    let warranty_until = if months > 0.0 {
+                        Some(crate::models::add_months_to_date(&today, months.round() as i64))
+                    } else {
+                        None
+                    };
+                    let sc = row_sc.or_else(|| prod_sc.clone());
+                    info = (Some(sn), Some(sid), warranty_until, months, sc);
+                }
+            }
+            line_serial_info[j] = info;
+        } else if serial_in.is_some() {
+            return Err(ServerFnError::new(format!(
+                "Продуктът „{}“ не следи серийни номера.",
+                l.name
+            )));
+        }
+    }
+
     let counter_key = if is_planning {
         format!("{}_{}", doc_type, record_key(&company_id))
     } else if doc_type != "receipt" {
@@ -256,7 +381,7 @@ pub async fn create_document(
             "NONE".to_string()
         };
         statements.push(format!(
-            "CREATE sale_line SET sale_id = $sale, product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, unit_price = $l{j}_price_eur, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name"
+            "CREATE sale_line SET sale_id = $sale, product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, unit_price = $l{j}_price_eur, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name, serial = $l{j}_serial"
         ));
         tx_params.push((format!("l{j}_name"), bind_ref(&l.name)));
         tx_params.push((format!("l{j}_qty"), bind_ref(&(sign * l.qty))));
@@ -269,6 +394,23 @@ pub async fn create_document(
         tx_params.push((format!("l{j}_total"), bind_ref(&(sign * line_total))));
         tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&coeff)));
         tx_params.push((format!("l{j}_unit_name"), bind_ref(&l.unit_name)));
+        let (serial_val, serial_id, warranty_until, wm, sc) = &line_serial_info[j];
+        tx_params.push((format!("l{j}_serial"), bind_ref(serial_val)));
+        if let Some(sid) = serial_id {
+            if is_return {
+                statements.push(format!(
+                    "UPDATE serial SET status = 'in_stock', sale_id = NONE, sold_at = NONE, warranty_until = NONE WHERE id = type::record($l{j}_serial_id)"
+                ));
+            } else {
+                statements.push(format!(
+                    "UPDATE serial SET status = 'sold', sale_id = $sale, sold_at = time::now(), warranty_until = $l{j}_warranty_until, warranty_months = $l{j}_wm, service_company = $l{j}_sc WHERE id = type::record($l{j}_serial_id)"
+                ));
+                tx_params.push((format!("l{j}_warranty_until"), bind_ref(warranty_until)));
+                tx_params.push((format!("l{j}_wm"), bind_ref(wm)));
+                tx_params.push((format!("l{j}_sc"), bind_ref(sc)));
+            }
+            tx_params.push((format!("l{j}_serial_id"), bind_ref(sid)));
+        }
         if !is_planning && has_pid {
             let base_qty = round2(l.qty * coeff);
             let stock_id = format!("stock:{}_{}", shop_key, record_key(&l.product_id));
@@ -388,6 +530,7 @@ pub async fn transform_document(
             discount_mode: crate::pricing::normalize_mode(&l.discount_mode),
             vat_rate: l.vat_rate,
             unit_coeff: if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
+            serial: l.serial.clone(),
         })
         .collect();
 

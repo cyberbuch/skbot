@@ -10,6 +10,8 @@ ZFP** via ZFPLabServer DirectAPI (`secret/ZFP_SDK_BG_2608251115`).
 See [PLAN.md](PLAN.md) for the full scope and phase status.
 Website: [skbot.sbs](https://skbot.sbs) (source in [site/](site/)).
 
+License: **BSD-3-Clause** — see [LICENSE](LICENSE).
+
 ## Modules
 
 - **Tenancy**: companies (ЕИК/ДДС № with checksum validation + VIES lookup),
@@ -20,7 +22,9 @@ Website: [skbot.sbs](https://skbot.sbs) (source in [site/](site/)).
 - **Catalog**: categories, units, products (barcode, VAT, gross prices),
   customers, suppliers. **Price lists**: multiple named lists per company, one
   default for the POS, assignable to a customer group or an individual
-  customer; per-list prices and customer groups.
+  customer; per-list prices and customer groups. **Price rules**: combinable
+  POS discounts by customer, customer group, shop, user, product, line
+  quantity or cart amount (summed up to 100%).
 - **Selling**: POS screen (barcode/search, cart, discounts, held bills,
   cash/card payments, change), sales list, returns, **receipt edit and
   annulment** (stock adjusted by delta, no new fiscal doc), 80mm receipts.
@@ -35,7 +39,7 @@ Website: [skbot.sbs](https://skbot.sbs) (source in [site/](site/)).
   and recognised descriptions bind to products (self-learning). API key in Settings.
 - **Purchases**: manual scanner/phone receiving and editable drafts; lines can
   be received in packages (second unit coefficient) — stock is added in base
-  units.
+  units; serial numbers are entered when receiving serial-tracked products.
 - **Documents**: manual issue of sales, invoices, credit/debit notes (not only
   from the POS), **proforma** (draft — no stock movement, not a tax document,
   copyable to an invoice), per-document **currency + exchange rate** and **tax
@@ -46,8 +50,14 @@ Website: [skbot.sbs](https://skbot.sbs) (source in [site/](site/)).
   import into the accounting program.
 - **Inventory**: per-shop stock, adjustments with reason, stocktakes
   (ревизии), inter-shop transfers, movement log; **batches** (FIFO/LIFO/FEFO
-  or manual allocation, expiry dates, purchase price); min/nominal levels
-  with low-stock badge and one-click supplier restock draft.
+  or manual allocation, expiry dates, purchase price); **serial numbers
+  (S/N)** for tools and machines — entered on receiving, scanned or typed at
+  the till and in manual documents/invoices (the serial field appears for
+  serial-tracked products, shown on invoices/receipts), restored on
+  return/annulment, with **warranty cards** (warranty
+  term in months, expiry date computed at sale, service companies, printable
+  card) and a serials list with statuses; min/nominal levels with low-stock
+  badge and one-click supplier restock draft.
 - **Restaurant**: tables/zones, table orders, kitchen order tickets (KOT),
   kitchen display (new → preparing → ready → served).
 - **Reports**: sales/profit/VAT summaries, by product/cashier/payment,

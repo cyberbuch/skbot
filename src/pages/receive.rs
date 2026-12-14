@@ -1,7 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
-use crate::components::common::{Alert, Button, Card};
+use crate::components::common::{Alert, Button, Card, Modal};
 use crate::models::{round2, PurchaseLineInput, Supplier};
-use crate::pages::purchases::{find_product_by_barcode, receive_purchase, save_purchase};
+use crate::pages::purchases::{fetch_serial_lines, find_product_by_barcode, receive_purchase, save_purchase};
 use crate::pages::suppliers::fetch_suppliers;
 use dioxus::prelude::*;
 
@@ -35,6 +35,10 @@ pub fn Receive() -> Element {
     let mut scanning = use_signal(|| false);
     let mut last_code = use_signal(|| (String::new(), 0.0f64));
     let mut saving = use_signal(|| false);
+    let mut serial_modal = use_signal(|| false);
+    let mut serial_purchase_id = use_signal(|| String::new());
+    let mut serial_lines = use_signal(|| Vec::<(String, String, f64)>::new());
+    let mut serial_texts = use_signal(|| Vec::<String>::new());
 
     let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
@@ -274,13 +278,27 @@ pub fn Receive() -> Element {
             match save_purchase(uid.clone(), cid.clone(), sid, sup, inv, d, n, ls, "purchase".to_string()).await {
                 Ok(id) => {
                     if receive_now {
-                        match receive_purchase(uid, cid, id).await {
-                            Ok(()) => {
-                                notice.set(Some("Доставката е приета — наличностите са обновени.".to_string()));
+                        match fetch_serial_lines(uid.clone(), cid.clone(), id.clone()).await {
+                            Ok(sl) if !sl.is_empty() => {
+                                let count = sl.len();
+                                serial_purchase_id.set(id);
+                                serial_lines.set(sl);
+                                serial_texts.set(vec![String::new(); count]);
+                                serial_modal.set(true);
+                                notice.set(Some("Доставката е записана като чернова — въведете серийните номера и приключете приемането.".to_string()));
                                 lines.set(vec![]);
                                 invoice_number.set(String::new());
                                 note.set(String::new());
                             }
+                            Ok(_) => match receive_purchase(uid, cid, id, vec![]).await {
+                                Ok(()) => {
+                                    notice.set(Some("Доставката е приета — наличностите са обновени.".to_string()));
+                                    lines.set(vec![]);
+                                    invoice_number.set(String::new());
+                                    note.set(String::new());
+                                }
+                                Err(e) => error.set(Some(format!("Записана като чернова, но приемането пропадна: {}", e))),
+                            },
                             Err(e) => error.set(Some(format!("Записана като чернова, но приемането пропадна: {}", e))),
                         }
                     } else {
@@ -301,6 +319,33 @@ pub fn Receive() -> Element {
     };
     let mut save_draft = do_save.clone();
     let mut save_receive = do_save.clone();
+
+    let sc_user = user_id.clone();
+    let sc_company = company_id.clone();
+    let on_confirm_serials = move |_| {
+        let uid = sc_user.clone();
+        let cid = sc_company.clone();
+        let id = serial_purchase_id();
+        let ls = serial_lines();
+        let texts = serial_texts();
+        let mut serials: Vec<(String, String)> = vec![];
+        for ((lid, _, _), text) in ls.iter().zip(texts.iter()) {
+            for sn in text.split(['\n', ',', ';']).map(str::trim).filter(|s| !s.is_empty()) {
+                serials.push((lid.clone(), sn.to_string()));
+            }
+        }
+        error.set(None);
+        spawn(async move {
+            match receive_purchase(uid, cid, id, serials).await {
+                Ok(()) => {
+                    serial_modal.set(false);
+                    notice.set(Some("Доставката е приета — наличностите са обновени.".to_string()));
+                    tick += 1;
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
 
     if company_id.is_empty() || shop_id.is_empty() {
         return rsx! {
@@ -475,6 +520,36 @@ pub fn Receive() -> Element {
                     label { class: "form-label", "Бележка" }
                     input { class: "form-input", value: "{note}", oninput: move |e| note.set(e.value()) }
                 }
+            }
+        }
+
+        Modal {
+            is_open: serial_modal(),
+            title: "Серийни номера при приемане".to_string(),
+            on_close: move |_| serial_modal.set(false),
+            p { style: "color: #7f8c8d; font-size: 13px; margin-top: 0;",
+                "Въведете по един сериен номер на ред (или разделени със запетая)."
+            }
+            for (idx, (_, pname, qty)) in serial_lines().into_iter().enumerate() {
+                div { key: "{idx}", class: "form-group",
+                    label { class: "form-label", "{pname} — очаквани {qty:.0} серийни номера" }
+                    textarea {
+                        class: "form-input",
+                        style: "height: auto; min-height: 60px;",
+                        rows: "4",
+                        value: "{serial_texts().get(idx).cloned().unwrap_or_default()}",
+                        oninput: move |e| {
+                            let mut t = serial_texts();
+                            if t.len() <= idx { t.resize(idx + 1, String::new()); }
+                            t[idx] = e.value();
+                            serial_texts.set(t);
+                        }
+                    }
+                }
+            }
+            div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
+                Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| serial_modal.set(false) }
+                Button { text: "Приеми".to_string(), variant: Some("success".to_string()), onclick: on_confirm_serials }
             }
         }
     }

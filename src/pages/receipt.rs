@@ -288,7 +288,12 @@ pub fn Receipt(id: String) -> Element {
                     table { style: "width: 100%; border-collapse: collapse;",
                         for l in d.lines.iter() {
                             tr {
-                                td { style: "padding: 2px 0;", colspan: "3", "{l.product_name}" }
+                                td { style: "padding: 2px 0;", colspan: "3",
+                                    div { "{l.product_name}" }
+                                    if let Some(sn) = &l.serial {
+                                        div { style: "font-size: 10px;", "S/N: {sn}" }
+                                    }
+                                }
                             }
                             tr {
                                 td { style: "padding: 0 0 4px;", "{l.qty:.3} {l.unit_name} x {l.unit_price:.2}" }

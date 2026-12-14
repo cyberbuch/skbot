@@ -48,6 +48,7 @@ use pages::login::Login;
 use pages::pos::Pos;
 use pages::payments::Payments;
 use pages::price_lists::PriceLists;
+use pages::price_rules::PriceRules;
 use pages::products::Products;
 use pages::purchases::Purchases;
 use pages::receipt::Receipt;
@@ -101,6 +102,8 @@ enum Route {
     Units {},
     #[route("/price-lists")]
     PriceLists {},
+    #[route("/price-rules")]
+    PriceRules {},
     #[route("/customers")]
     Customers {},
     #[route("/suppliers")]
@@ -440,6 +443,7 @@ fn AppLayout() -> Element {
                     NavLink { to: "/categories", label: "Категории" }
                     NavLink { to: "/units", label: "Мерни единици" }
                     NavLink { to: "/price-lists", label: "Ценови листи" }
+                    NavLink { to: "/price-rules", label: "Ценови правила" }
                     NavLink { to: "/customers", label: "Клиенти" }
                     NavLink { to: "/suppliers", label: "Доставчици" }
 

@@ -1,13 +1,13 @@
-use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
-use crate::models::{round2, vat_split, CartLine, Product, Sale, SaleLineInput};
+use crate::models::{round2, vat_split, CartLine, PriceRule, Product, Sale, SaleLineInput, SerialItem};
 use crate::pages::categories::fetch_categories;
 use crate::pages::customers::fetch_customers;
 use crate::pages::shifts::open_shift;
 use crate::pages::shops::fetch_registers;
 use dioxus::prelude::*;
 
-use crate::pages::pos_api::{complete_sale, delete_held, fetch_held, fetch_held_lines, fetch_open_shift};
+use crate::pages::pos_api::{complete_sale, delete_held, fetch_held, fetch_held_lines, fetch_open_shift, fetch_product_serials};
 pub use crate::pages::pos_api::fetch_pos_products;
 
 #[component]
@@ -29,6 +29,9 @@ pub fn Pos() -> Element {
 
     let mut done_sale = use_signal(|| None::<(Sale, f64)>);
     let mut show_held = use_signal(|| false);
+    let mut serial_pick = use_signal(|| Option::<(Product, Vec<SerialItem>)>::None);
+    let mut serial_query = use_signal(|| String::new());
+    let mut serial_pick_error = use_signal(|| None::<String>);
 
     let mut open_register = use_signal(|| String::new());
     let mut opening_cash = use_signal(|| "0".to_string());
@@ -117,6 +120,18 @@ pub fn Pos() -> Element {
         }
     })?;
 
+    let ru_user = user_id.clone();
+    let ru_company = company_id.clone();
+    let rules = use_server_future(move || {
+        let _ = tick();
+        let uid = ru_user.clone();
+        let cid = ru_company.clone();
+        async move {
+            if cid.is_empty() { return Ok(vec![]); }
+            crate::pages::price_rules::fetch_price_rules(uid, cid).await
+        }
+    })?;
+
     // Cart helpers
     let mut add_product = move |p: Product| {
         // ТО% и режимът на отстъпка на избрания клиент се прилагат на реда.
@@ -127,7 +142,9 @@ pub fn Pos() -> Element {
             .unwrap_or((0.0, "pct".to_string()));
         let mut list = cart();
         if let Some(line) = list.iter_mut().find(|l| {
-            l.product_id == p.id.clone().unwrap_or_default()
+            l.serial.is_none()
+                && !p.track_serial
+                && l.product_id == p.id.clone().unwrap_or_default()
                 && l.discount_pct == cust_disc
                 && l.discount_mode == cust_mode
         }) {
@@ -144,16 +161,87 @@ pub fn Pos() -> Element {
                 track_stock: p.track_stock && !p.is_service,
                 unit_coeff: 1.0,
                 unit_name: p.unit_name.clone().unwrap_or_default(),
+                serial: None,
             });
         }
         cart.set(list);
     };
 
-    let subtotal: f64 = round2(cart().iter().map(|l| round2(l.qty * l.unit_price)).sum());
-    let total: f64 = round2(cart().iter().map(|l| l.total()).sum());
-    let discount_total = round2(subtotal - total);
-    let vat_total: f64 = round2(cart().iter().map(|l| vat_split(l.total(), l.vat_rate).1).sum());
+    let mut add_serial_line = move |p: Product, serial: String| {
+        let (cust_disc, cust_mode) = customers.read().as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|l| l.iter().find(|c| c.id.as_deref() == Some(customer_id().as_str())))
+            .map(|c| (c.discount_pct, crate::pricing::normalize_mode(&c.discount_mode)))
+            .unwrap_or((0.0, "pct".to_string()));
+        let mut list = cart();
+        list.push(CartLine {
+            product_id: p.id.clone().unwrap_or_default(),
+            name: p.name.clone(),
+            qty: 1.0,
+            unit_price: p.price,
+            discount_pct: cust_disc,
+            discount_mode: cust_mode,
+            vat_rate: p.vat_rate,
+            track_stock: p.track_stock && !p.is_service,
+            unit_coeff: 1.0,
+            unit_name: p.unit_name.clone().unwrap_or_default(),
+            serial: Some(serial),
+        });
+        cart.set(list);
+    };
 
+    let active_rules: Vec<PriceRule> = rules.read().as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default();
+    let cust_sel = customer_id();
+    let cust_group_sel: Option<String> = customers.read().as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|l| l.iter().find(|c| c.id.as_deref() == Some(cust_sel.as_str())))
+        .and_then(|c| c.group_id.clone());
+    let cur_uid: Option<String> = CURRENT_USER.read().as_ref().and_then(|u| u.id.clone());
+    let rule_ctx = crate::pricing::RuleContext {
+        customer_id: if cust_sel.is_empty() { None } else { Some(cust_sel.as_str()) },
+        customer_group_id: cust_group_sel.as_deref(),
+        shop_id: Some(shop_id.as_str()),
+        user_id: cur_uid.as_deref(),
+    };
+    let cart_snapshot = cart();
+    let subtotal: f64 = round2(cart_snapshot.iter().map(|l| round2(l.qty * l.unit_price)).sum());
+    let rule_pcts: Vec<f64> = cart_snapshot.iter()
+        .map(|l| crate::pricing::rule_discount_pct(&active_rules, &rule_ctx, &l.product_id, l.qty, subtotal))
+        .collect();
+    let effective_pcts: Vec<f64> = cart_snapshot.iter().zip(rule_pcts.iter())
+        .map(|(l, rp)| round2((l.discount_pct + *rp).clamp(0.0, 100.0)))
+        .collect();
+    let line_totals: Vec<f64> = cart_snapshot.iter().zip(effective_pcts.iter())
+        .map(|(l, pct)| crate::pricing::line_total(round2(l.qty * l.unit_price), *pct, &l.discount_mode))
+        .collect();
+    let total: f64 = round2(line_totals.iter().sum());
+    let discount_total = round2(subtotal - total);
+    let vat_total: f64 = round2(cart_snapshot.iter().zip(line_totals.iter()).map(|(l, t)| vat_split(*t, l.vat_rate).1).sum());
+
+    let auth_uid = use_signal(|| user_id.clone());
+    let auth_cid = use_signal(|| company_id.clone());
+    let auth_sid = use_signal(|| shop_id.clone());
+    let mut pick_product = move |p: Product| {
+        if p.track_serial {
+            let uid = auth_uid.peek().clone();
+            let cid = auth_cid.peek().clone();
+            let sid = auth_sid.peek().clone();
+            let pid = p.id.clone().unwrap_or_default();
+            serial_pick_error.set(None);
+            spawn(async move {
+                match fetch_product_serials(uid, cid, sid, pid).await {
+                    Ok(list) => {
+                        serial_query.set(String::new());
+                        serial_pick_error.set(None);
+                        serial_pick.set(Some((p, list)));
+                    }
+                    Err(e) => error.set(Some(e.to_string())),
+                }
+            });
+        } else {
+            add_product(p);
+        }
+    };
     let cash = cash_amount().replace(',', ".").parse::<f64>().unwrap_or(0.0);
     let card = card_amount().replace(',', ".").parse::<f64>().unwrap_or(0.0);
     let change = round2((cash + card - total).max(0.0));
@@ -197,6 +285,7 @@ pub fn Pos() -> Element {
             track_stock: l.track_stock,
             unit_coeff: l.unit_coeff,
             unit_name: l.unit_name.clone(),
+            serials: l.serial.clone().into_iter().collect(),
         }).collect();
         let payments = vec![("cash".to_string(), cash), ("card".to_string(), card)];
         let total_copy = total;
@@ -250,6 +339,7 @@ pub fn Pos() -> Element {
             track_stock: l.track_stock,
             unit_coeff: l.unit_coeff,
             unit_name: l.unit_name.clone(),
+            serials: l.serial.clone().into_iter().collect(),
         }).collect();
         error.set(None);
         spawn(async move {
@@ -299,6 +389,7 @@ pub fn Pos() -> Element {
                             } else {
                                 l.unit_name.clone()
                             },
+                            serial: l.serial.clone(),
                         }
                     }).collect();
                     cart.set(new_cart);
@@ -342,7 +433,7 @@ pub fn Pos() -> Element {
         Some(Ok(list)) => list.iter().filter(|r| r.is_active).map(|r| (r.id.clone().unwrap_or_default(), r.name.clone())).collect(),
         _ => vec![],
     };
-    let mut add_for_search = add_product.clone();
+    let mut pick_for_search = pick_product.clone();
     let filtered_for_search = filtered.clone();
     let product_list_search = product_list.clone();
 
@@ -413,10 +504,10 @@ pub fn Pos() -> Element {
                                             || p.sku.as_deref().map(|s| s.to_lowercase() == q).unwrap_or(false)
                                     });
                                     if let Some(p) = exact {
-                                        add_for_search(p.clone());
+                                        pick_for_search(p.clone());
                                         search.set(String::new());
                                     } else if filtered_for_search.len() == 1 {
-                                        add_for_search(filtered_for_search[0].clone());
+                                        pick_for_search(filtered_for_search[0].clone());
                                         search.set(String::new());
                                     }
                                 }
@@ -465,7 +556,7 @@ pub fn Pos() -> Element {
                                             button {
                                                 key: "{p.id.clone().unwrap_or_default()}",
                                                 style: "background: #f8f9fa; border: 1px solid #e1e8ed; border-radius: 8px; padding: 10px; cursor: pointer; text-align: left; transition: all 0.15s;",
-                                                onclick: move |_| add_product(p_add.clone()),
+                                                onclick: move |_| pick_product(p_add.clone()),
                                                 if let Some(img) = &p.image {
                                                     img { src: "{img}", style: "width: 100%; height: 76px; object-fit: cover; border-radius: 6px; margin-bottom: 6px;" }
                                                 } else {
@@ -494,11 +585,12 @@ pub fn Pos() -> Element {
                             div { style: "max-height: 40vh; overflow-y: auto;",
                                 for (idx, line) in cart().iter().enumerate() {
                                     {
-                                        let line_total = line.total();
+                                        let line_total = line_totals.get(idx).copied().unwrap_or_else(|| line.total());
+                                        let rule_pct = rule_pcts.get(idx).copied().unwrap_or(0.0);
                                         let toggle: Option<(f64, String, String)> = product_list
                                             .iter()
                                             .find(|p| p.id.as_deref() == Some(line.product_id.as_str()))
-                                            .filter(|p| p.second_unit_name.is_some() && p.unit_coeff > 0.0)
+                                            .filter(|p| p.second_unit_name.is_some() && p.unit_coeff > 0.0 && line.serial.is_none())
                                             .map(|p| (p.unit_coeff, p.second_unit_name.clone().unwrap_or_default(), p.unit_name.clone().unwrap_or_default()));
                                         rsx! {
                                             div {
@@ -506,8 +598,14 @@ pub fn Pos() -> Element {
                                                 style: "display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #f0f2f5;",
                                                 div { style: "flex: 1;",
                                                     div { style: "font-size: 13px; font-weight: 600;", "{line.name}" }
+                                                    if let Some(sn) = &line.serial {
+                                                        div { style: "font-size: 11px; color: #2c7be5; font-weight: 600;", "S/N: {sn}" }
+                                                    }
                                                     div { style: "display: flex; align-items: center; gap: 6px;",
                                                         span { style: "font-size: 11px; color: #7f8c8d;", "{line.unit_price:.2} € / {line.unit_name} · ДДС {line.vat_rate:.0}%" }
+                                                        if rule_pct > 0.0 {
+                                                            span { style: "font-size: 10px; color: #e67e22; font-weight: 600;", "+ правило {rule_pct:.2}%" }
+                                                        }
                                                         if toggle.is_some() {
                                                             button {
                                                                 style: "font-size: 10px; padding: 1px 6px; border: 1px solid #d1d8e0; background: #fff; border-radius: 4px; cursor: pointer;",
@@ -534,25 +632,29 @@ pub fn Pos() -> Element {
                                                         }
                                                     }
                                                 }
-                                                div { style: "display: flex; align-items: center; gap: 4px;",
-                                                    button {
-                                                        style: "width: 26px; height: 26px; border: 1px solid #d1d8e0; background: #fff; border-radius: 4px; cursor: pointer;",
-                                                        onclick: move |_| {
-                                                            let mut list = cart();
-                                                            if list[idx].qty > 1.0 { list[idx].qty = round2(list[idx].qty - 1.0); } else { list.remove(idx); }
-                                                            cart.set(list);
-                                                        },
-                                                        "−"
-                                                    }
-                                                    span { style: "min-width: 34px; text-align: center; font-weight: 600;", "{line.qty:.2}" }
-                                                    button {
-                                                        style: "width: 26px; height: 26px; border: 1px solid #d1d8e0; background: #fff; border-radius: 4px; cursor: pointer;",
-                                                        onclick: move |_| {
-                                                            let mut list = cart();
-                                                            list[idx].qty = round2(list[idx].qty + 1.0);
-                                                            cart.set(list);
-                                                        },
-                                                        "+"
+                                                if line.serial.is_some() {
+                                                    span { style: "min-width: 34px; text-align: center; font-weight: 600;", "1" }
+                                                } else {
+                                                    div { style: "display: flex; align-items: center; gap: 4px;",
+                                                        button {
+                                                            style: "width: 26px; height: 26px; border: 1px solid #d1d8e0; background: #fff; border-radius: 4px; cursor: pointer;",
+                                                            onclick: move |_| {
+                                                                let mut list = cart();
+                                                                if list[idx].qty > 1.0 { list[idx].qty = round2(list[idx].qty - 1.0); } else { list.remove(idx); }
+                                                                cart.set(list);
+                                                            },
+                                                            "−"
+                                                        }
+                                                        span { style: "min-width: 34px; text-align: center; font-weight: 600;", "{line.qty:.2}" }
+                                                        button {
+                                                            style: "width: 26px; height: 26px; border: 1px solid #d1d8e0; background: #fff; border-radius: 4px; cursor: pointer;",
+                                                            onclick: move |_| {
+                                                                let mut list = cart();
+                                                                list[idx].qty = round2(list[idx].qty + 1.0);
+                                                                cart.set(list);
+                                                            },
+                                                            "+"
+                                                        }
                                                     }
                                                 }
                                                 input {
@@ -827,6 +929,98 @@ pub fn Pos() -> Element {
                 },
                 Some(Err(e)) => rsx! { Alert { message: e.to_string(), alert_type: Some("danger".to_string()) } },
                 None => rsx! { LoadingSpinner {} },
+            }
+        }
+
+        // Serial number picker modal
+        Modal {
+            is_open: serial_pick().is_some(),
+            title: "Избор на сериен номер".to_string(),
+            on_close: move |_| serial_pick.set(None),
+            if let Some((p, list)) = serial_pick() {
+                {
+                    let sq = serial_query().trim().to_lowercase();
+                    let filtered: Vec<SerialItem> = list.iter()
+                        .filter(|i| sq.is_empty() || i.serial.to_lowercase().contains(&sq))
+                        .cloned()
+                        .collect();
+                    let p_key = p.clone();
+                    let list_key = list.clone();
+                    let p_sel = p.clone();
+                    let mut add_sel = add_serial_line.clone();
+                    rsx! {
+                        div { style: "margin-bottom: 10px;",
+                            div { style: "font-weight: 600;", "{p.name}" }
+                            div { style: "font-size: 12px; color: #7f8c8d;", "Цена: {p.price:.2} €" }
+                        }
+                        input {
+                            class: "form-input",
+                            style: "font-size: 16px; padding: 11px; margin-bottom: 8px;",
+                            placeholder: "Сканирай баркод или въведи сериен номер... (Enter избира)",
+                            autofocus: true,
+                            value: "{serial_query}",
+                            oninput: move |e| {
+                                serial_query.set(e.value());
+                                serial_pick_error.set(None);
+                            },
+                            onkeydown: move |e| {
+                                if e.key() == Key::Enter {
+                                    let q = serial_query().trim().to_lowercase();
+                                    if q.is_empty() { return; }
+                                    if let Some(item) = list_key.iter().find(|i| i.serial.trim().to_lowercase() == q) {
+                                        add_sel(p_key.clone(), item.serial.clone());
+                                        serial_pick.set(None);
+                                    } else {
+                                        serial_pick_error.set(Some(format!("Няма наличен сериен номер „{}“ за този продукт.", serial_query().trim())));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(err) = serial_pick_error() {
+                            Alert { message: err, alert_type: Some("danger".to_string()) }
+                        }
+                        if list.is_empty() {
+                            Alert { message: "Няма налични серийни номера за този продукт в обекта. Приемете доставка със серийни номера.".to_string(), alert_type: Some("warning".to_string()) }
+                        } else if filtered.is_empty() {
+                            p { style: "color: #7f8c8d;", "Няма съвпадение. Проверете серийния номер или го въведете отново." }
+                        } else {
+                            div { style: "display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto;",
+                                for item in filtered.iter() {
+                                    {
+                                        let sn = item.serial.clone();
+                                        let sn_click = sn.clone();
+                                        let p_click = p_sel.clone();
+                                        let mut add_click = add_serial_line.clone();
+                                        rsx! {
+                                            button {
+                                                key: "{sn}",
+                                                style: "text-align: left; padding: 10px 12px; border: 1px solid #e1e8ed; border-radius: 8px; background: #f8f9fa; cursor: pointer;",
+                                                onclick: move |_| {
+                                                    add_click(p_click.clone(), sn_click.clone());
+                                                    serial_pick.set(None);
+                                                },
+                                                div { style: "font-weight: 700; font-size: 14px;", "{sn}" }
+                                                div { style: "font-size: 11px; color: #7f8c8d;",
+                                                    if item.warranty_months > 0.0 {
+                                                        "Гаранция: {item.warranty_months:.0} мес."
+                                                    } else {
+                                                        "Без гаранция"
+                                                    }
+                                                    if let Some(sc) = &item.service_company {
+                                                        " · Сервиз: {sc}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
+                            Button { text: "Затвори".to_string(), variant: Some("secondary".to_string()), onclick: move |_| serial_pick.set(None) }
+                        }
+                    }
+                }
             }
         }
     }

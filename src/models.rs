@@ -39,7 +39,8 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
 ];
 
 pub fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
+    let r = (v * 100.0).round() / 100.0;
+    if r == 0.0 { 0.0 } else { r }
 }
 
 /// Split a VAT-inclusive gross amount into (net, vat) for the given rate in percent.
@@ -91,6 +92,28 @@ fn last_sunday(year: i64, month: u32) -> i64 {
     let last = days_from_civil(year, month, last_day);
     let weekday = (last + 4).rem_euclid(7);
     last - weekday
+}
+
+fn days_in_month(y: i64, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
+    }
+}
+
+/// Добавя месеци към дата YYYY-MM-DD (денят се ограничава до края на месеца).
+pub fn add_months_to_date(date: &str, months: i64) -> String {
+    let parts: Vec<i64> = date.split('-').filter_map(|p| p.parse().ok()).collect();
+    if parts.len() != 3 {
+        return date.to_string();
+    }
+    let (y, m, d) = (parts[0], parts[1] as u32, parts[2] as u32);
+    let total = y * 12 + (m as i64 - 1) + months;
+    let ny = total.div_euclid(12);
+    let nm = (total.rem_euclid(12) + 1) as u32;
+    let nd = d.min(days_in_month(ny, nm));
+    format!("{:04}-{:02}-{:02}", ny, nm, nd)
 }
 
 /// Днешната дата в Европа/София (YYYY-MM-DD), независимо от часовника на сървъра.
@@ -240,6 +263,12 @@ pub struct Product {
     pub min_qty: f64,
     pub nominal_qty: f64,
     pub track_stock: bool,
+    /// Следи серийни номера (S/N) — при приемане и продажба.
+    pub track_serial: bool,
+    /// Гаранционен срок по подразбиране (месеци) за продукти със S/N.
+    pub warranty_months: f64,
+    /// Сервизни фирми по подразбиране (свободен текст) за гаранционната карта.
+    pub service_companies: Option<String>,
     pub is_service: bool,
     pub is_active: bool,
     /// Product thumbnail as a data URL (resized client-side on upload).
@@ -318,6 +347,58 @@ pub struct CustomerGroup {
 }
 
 /// Ред за редакция на цените в ценов лист.
+/// Ценово правило: комбинируема отстъпка при продажба от POS.
+/// Всички зададени условия трябва да съвпадат (празно = без ограничение).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct PriceRule {
+    pub id: Option<String>,
+    pub company_id: String,
+    pub name: String,
+    /// Отстъпка в %; няколко съвпадащи правила се сумират (до 100%).
+    pub discount_pct: f64,
+    /// Минимално количество на реда (0 = без ограничение).
+    pub min_qty: f64,
+    /// Минимална брутна сума на кошницата (0 = без ограничение).
+    pub min_amount: f64,
+    pub customer_id: Option<String>,
+    pub customer_group_id: Option<String>,
+    pub shop_id: Option<String>,
+    pub user_id: Option<String>,
+    pub product_id: Option<String>,
+    pub is_active: bool,
+    pub created_at: Option<String>,
+    // Имена за показване в списъка (от подзаявки).
+    pub customer_name: Option<String>,
+    pub customer_group_name: Option<String>,
+    pub shop_name: Option<String>,
+    pub user_name: Option<String>,
+    pub product_name: Option<String>,
+}
+
+/// Сериен номер (S/N) на единична бройка: наличност, продажба, връщане.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct SerialItem {
+    pub id: Option<String>,
+    pub company_id: String,
+    pub shop_id: Option<String>,
+    pub product_id: String,
+    pub serial: String,
+    /// "in_stock" | "sold" | "returned_supplier"
+    pub status: String,
+    pub purchase_id: Option<String>,
+    pub sale_id: Option<String>,
+    pub batch_id: Option<String>,
+    pub created_at: Option<String>,
+    pub sold_at: Option<String>,
+    /// Гаранция: срок в месеци, дата на изтичане (при продажба) и сервизна фирма.
+    pub warranty_months: f64,
+    pub warranty_until: Option<String>,
+    pub service_company: Option<String>,
+    pub product_name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct PriceListRow {
@@ -441,6 +522,8 @@ pub struct SaleLine {
     /// Коефициент към основната мерна единица (1 за основна, N за опаковка).
     pub unit_coeff: f64,
     pub unit_name: String,
+    /// Сериен номер на реда (за продукти със S/N).
+    pub serial: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -564,6 +647,9 @@ pub struct DocLineInput {
     pub discount_mode: String,
     pub vat_rate: f64,
     pub unit_coeff: f64,
+    /// Сериен номер на реда (за продукти със S/N; количество 1).
+    #[serde(default)]
+    pub serial: Option<String>,
 }
 
 /// Документ с непокрито салдо (за страницата „Разплащания“).
@@ -677,6 +763,8 @@ pub struct CartLine {
     /// Коефициент към основната мерна единица (1 за основна, N за опаковка).
     pub unit_coeff: f64,
     pub unit_name: String,
+    /// Сериен номер за реда (при продукти със S/N; количеството е 1).
+    pub serial: Option<String>,
 }
 
 impl CartLine {
@@ -704,6 +792,9 @@ pub struct SaleLineInput {
     pub track_stock: bool,
     pub unit_coeff: f64,
     pub unit_name: String,
+    /// Серийни номера за реда (при продукти със S/N — брой = количество×коефициент).
+    #[serde(default)]
+    pub serials: Vec<String>,
 }
 
 /// Shift X/Z report totals.
@@ -993,7 +1084,7 @@ pub struct PurchaseLineInput {
 
 #[cfg(test)]
 mod tests {
-    use super::is_planning_doc;
+    use super::{add_months_to_date, is_planning_doc, round2};
 
     #[test]
     fn planning_docs_are_proforma_order_quote() {
@@ -1003,5 +1094,21 @@ mod tests {
         assert!(!is_planning_doc("sale"));
         assert!(!is_planning_doc("return"));
         assert!(!is_planning_doc(""));
+    }
+
+    #[test]
+    fn add_months_clamps_to_month_end() {
+        assert_eq!(add_months_to_date("2026-12-14", 24), "2028-12-14");
+        assert_eq!(add_months_to_date("2026-01-31", 1), "2026-02-28");
+        assert_eq!(add_months_to_date("2024-01-31", 1), "2024-02-29");
+        assert_eq!(add_months_to_date("2026-11-30", 3), "2027-02-28");
+        assert_eq!(add_months_to_date("2026-05-10", 12), "2027-05-10");
+    }
+
+    #[test]
+    fn round2_normalizes_negative_zero() {
+        let s: f64 = std::iter::empty::<f64>().sum();
+        assert!(round2(s).is_sign_positive());
+        assert_eq!(format!("{:.2}", round2(s)), "0.00");
     }
 }

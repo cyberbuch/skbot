@@ -14,7 +14,7 @@ pub async fn fetch_ubl(
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    let data = crate::pages::receipt::fetch_receipt(user_id, company_id, sale_id).await?;
+    let data = crate::pages::receipt::fetch_receipt(__sess_token.clone(), company_id, sale_id).await?;
     Ok(build_ubl(&data))
 }
 

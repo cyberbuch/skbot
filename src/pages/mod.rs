@@ -18,6 +18,7 @@ pub mod payments;
 pub mod payments_api;
 pub mod price_list_api;
 pub mod price_lists;
+pub mod price_rules;
 pub mod products;
 pub mod purchases;
 pub mod receipt;

@@ -1,7 +1,7 @@
 //! Ценова математика: ценова схема (оскъпяване + закръгляне) и режими на
 //! търговска отстъпка. Чисто изчисление (без достъп до база), unit-тествано.
 
-use crate::models::round2;
+use crate::models::{round2, PriceRule};
 
 /// Закръгляне до най-близката стъпка `step` (напр. 0.05, 0.10, 1.00).
 /// При step <= 0 се закръгля до стотинка.
@@ -47,6 +47,70 @@ pub fn line_total(gross: f64, discount_pct: f64, mode: &str) -> f64 {
 /// Нормализиране на режима на отстъпка: всичко различно от "final" е "pct".
 pub fn normalize_mode(mode: &str) -> String {
     if mode == "final" { "final".to_string() } else { "pct".to_string() }
+}
+
+/// Контекст на продажбата за съвпадение на ценови правила.
+#[derive(Debug, Clone, Default)]
+pub struct RuleContext<'a> {
+    pub customer_id: Option<&'a str>,
+    pub customer_group_id: Option<&'a str>,
+    pub shop_id: Option<&'a str>,
+    pub user_id: Option<&'a str>,
+}
+
+fn opt_matches(cond: &Option<String>, actual: Option<&str>) -> bool {
+    match cond.as_deref().map(str::trim) {
+        Some(c) if !c.is_empty() => actual == Some(c),
+        _ => true,
+    }
+}
+
+/// Дали правилото важи за реда: всички зададени условия съвпадат,
+/// количеството на реда ≥ min_qty и брутната сума на кошницата ≥ min_amount.
+pub fn rule_matches(
+    rule: &PriceRule,
+    ctx: &RuleContext,
+    product_id: &str,
+    line_qty: f64,
+    cart_subtotal: f64,
+) -> bool {
+    if !rule.is_active || rule.discount_pct <= 0.0 {
+        return false;
+    }
+    if !opt_matches(&rule.customer_id, ctx.customer_id)
+        || !opt_matches(&rule.customer_group_id, ctx.customer_group_id)
+        || !opt_matches(&rule.shop_id, ctx.shop_id)
+        || !opt_matches(&rule.user_id, ctx.user_id)
+    {
+        return false;
+    }
+    let pid = rule.product_id.as_deref().map(str::trim).unwrap_or("");
+    if !pid.is_empty() && pid != product_id {
+        return false;
+    }
+    if rule.min_qty > 0.0 && line_qty + 1e-9 < rule.min_qty {
+        return false;
+    }
+    if rule.min_amount > 0.0 && cart_subtotal + 1e-9 < rule.min_amount {
+        return false;
+    }
+    true
+}
+
+/// Сумарна отстъпка (%) от всички съвпадащи правила за реда (до 100%).
+pub fn rule_discount_pct(
+    rules: &[PriceRule],
+    ctx: &RuleContext,
+    product_id: &str,
+    line_qty: f64,
+    cart_subtotal: f64,
+) -> f64 {
+    let sum: f64 = rules
+        .iter()
+        .filter(|r| rule_matches(r, ctx, product_id, line_qty, cart_subtotal))
+        .map(|r| r.discount_pct)
+        .sum();
+    round2(sum.clamp(0.0, 100.0))
 }
 
 #[cfg(test)]
@@ -113,5 +177,69 @@ mod tests {
         assert_eq!(normalize_mode("pct"), "pct");
         assert_eq!(normalize_mode(""), "pct");
         assert_eq!(normalize_mode("garbage"), "pct");
+    }
+
+    fn rule(discount: f64) -> PriceRule {
+        PriceRule {
+            name: "r".into(),
+            discount_pct: discount,
+            is_active: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn price_rule_matches_conditions() {
+        let mut r = rule(5.0);
+        let ctx = RuleContext {
+            customer_id: Some("customer:c1"),
+            customer_group_id: Some("customer_group:g1"),
+            shop_id: Some("shop:s1"),
+            user_id: Some("user:u1"),
+        };
+        // без ограничения — съвпада винаги
+        assert!(rule_matches(&r, &RuleContext::default(), "product:p1", 1.0, 10.0));
+        // wildcard условия
+        assert!(rule_matches(&r, &ctx, "product:p1", 1.0, 10.0));
+        // клиент
+        r.customer_id = Some("customer:c1".into());
+        assert!(rule_matches(&r, &ctx, "product:p1", 1.0, 10.0));
+        assert!(!rule_matches(&r, &RuleContext::default(), "product:p1", 1.0, 10.0));
+        r.customer_id = None;
+        // група / обект / потребител
+        r.customer_group_id = Some("customer_group:g2".into());
+        assert!(!rule_matches(&r, &ctx, "product:p1", 1.0, 10.0));
+        r.customer_group_id = None;
+        r.shop_id = Some("shop:s1".into());
+        assert!(rule_matches(&r, &ctx, "product:p1", 1.0, 10.0));
+        assert!(!rule_matches(&r, &RuleContext { customer_id: None, customer_group_id: None, shop_id: Some("shop:s2"), user_id: None }, "product:p1", 1.0, 10.0));
+        r.shop_id = None;
+        r.user_id = Some("user:u1".into());
+        assert!(rule_matches(&r, &ctx, "product:p1", 1.0, 10.0));
+        assert!(!rule_matches(&r, &RuleContext::default(), "product:p1", 1.0, 10.0));
+        r.user_id = None;
+        // продукт / количества / сума
+        r.product_id = Some("product:p1".into());
+        assert!(rule_matches(&r, &ctx, "product:p1", 1.0, 10.0));
+        assert!(!rule_matches(&r, &ctx, "product:p2", 1.0, 10.0));
+        r.product_id = None;
+        r.min_qty = 3.0;
+        r.min_amount = 50.0;
+        assert!(!rule_matches(&r, &ctx, "product:p1", 2.0, 100.0));
+        assert!(!rule_matches(&r, &ctx, "product:p1", 3.0, 49.99));
+        assert!(rule_matches(&r, &ctx, "product:p1", 3.0, 50.0));
+        // неактивно / нулева отстъпка
+        r.is_active = false;
+        assert!(!rule_matches(&r, &ctx, "product:p1", 3.0, 50.0));
+    }
+
+    #[test]
+    fn price_rules_sum_and_cap_at_100() {
+        let ctx = RuleContext::default();
+        let mut rules = vec![rule(5.0), rule(7.5)];
+        rules.push(PriceRule { discount_pct: 50.0, is_active: false, ..Default::default() });
+        assert!(approx(rule_discount_pct(&rules, &ctx, "product:p1", 1.0, 10.0), 12.5));
+        rules.push(rule(95.0));
+        assert!(approx(rule_discount_pct(&rules, &ctx, "product:p1", 1.0, 10.0), 100.0));
     }
 }

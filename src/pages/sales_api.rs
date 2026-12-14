@@ -122,6 +122,13 @@ pub async fn update_sale(
     )
     .await
     .map_err(ServerFnError::new)?;
+    if old_lines.iter().any(|l| l.serial.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false))
+        || lines.iter().any(|l| !l.serials.is_empty())
+    {
+        return Err(ServerFnError::new(
+            "Продажба със серийни номера не се редактира — използвайте „Връщане“ или „Анулиране“.",
+        ));
+    }
 
     let mut ids: Vec<String> = old_lines
         .iter()
@@ -347,6 +354,9 @@ pub async fn void_sale(
         tx_params.extend(bparams);
     }
 
+    statements.push(
+        "UPDATE serial SET status = 'in_stock', sale_id = NONE, sold_at = NONE, warranty_until = NONE WHERE sale_id = type::record($sale_id) AND shop_id = type::record($shop_id)".to_string(),
+    );
     statements.push(
         "UPDATE type::record($sale_id) SET status = 'annulled' RETURN AFTER".to_string(),
     );

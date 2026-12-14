@@ -1,4 +1,4 @@
-use crate::models::{Product, Sale, SaleLine, SaleLineInput, Shift};
+use crate::models::{Product, Sale, SaleLine, SaleLineInput, SerialItem, Shift};
 use crate::params;
 use dioxus::prelude::*;
 
@@ -142,6 +142,27 @@ pub async fn fetch_held_lines(user_id: String, company_id: String, sale_id: Stri
 }
 
 #[server]
+pub async fn fetch_product_serials(
+    user_id: String,
+    company_id: String,
+    shop_id: String,
+    product_id: String,
+) -> Result<Vec<SerialItem>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::fetch_all;
+    use crate::server::guard::require_member;
+
+    require_member(&user_id, &company_id).await?;
+    fetch_all(
+        "SELECT *, product_id.name AS product_name FROM serial WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND product_id = type::record($product_id) AND status = 'in_stock' ORDER BY serial ASC",
+        params! { "company_id" => company_id, "shop_id" => shop_id, "product_id" => product_id },
+    )
+    .await
+    .map_err(ServerFnError::new)
+}
+
+#[server]
 pub async fn delete_held(user_id: String, company_id: String, sale_id: String) -> Result<(), ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
@@ -184,7 +205,7 @@ pub async fn complete_sale(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "sale.create", "sale", "", "").await;
-    use crate::db::{query, transaction_multi};
+    use crate::db::{fetch_all, query, transaction_multi};
     use crate::db_helpers::bind_ref;
     use crate::models::{record_key, round2, vat_split, VAT_RATES};
     use crate::server::guard::require_permission;
@@ -195,11 +216,7 @@ pub async fn complete_sale(
         return Err(ServerFnError::new("Кошницата е празна."));
     }
 
-    let mut subtotal = 0.0f64;
-    let mut total = 0.0f64;
-    let mut vat_total = 0.0f64;
     let mut has_discount = false;
-
     for line in &lines {
         if !line.qty.is_finite() || line.qty <= 0.0 {
             return Err(ServerFnError::new("Невалидно количество."));
@@ -216,8 +233,57 @@ pub async fn complete_sale(
         if line.discount_pct > 0.0 {
             has_discount = true;
         }
+    }
+    if has_discount {
+        require_permission(&user_id, &company_id, "pos.discount").await?;
+    }
+
+    let cart_subtotal = round2(lines.iter().map(|l| round2(l.qty * l.unit_price)).sum());
+
+    // Ценови правила: автоматични комбинируеми отстъпки (не изискват pos.discount).
+    let rules: Vec<crate::models::PriceRule> = fetch_all(
+        "SELECT * FROM price_rule WHERE company_id = type::record($company_id) AND is_active = true",
+        params!(company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let customer_group_id: Option<String> = match customer_id.as_deref().filter(|c| !c.is_empty()) {
+        Some(c) => {
+            let rows = query(
+                "SELECT group_id FROM ONLY type::record($customer_id)",
+                params! { "customer_id" => c },
+            )
+            .await
+            .map_err(ServerFnError::new)?;
+            rows.first()
+                .and_then(|v| v.get("group_id"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        }
+        None => None,
+    };
+    let effective_pcts: Vec<f64> = {
+        let rule_ctx = crate::pricing::RuleContext {
+            customer_id: customer_id.as_deref().filter(|c| !c.is_empty()),
+            customer_group_id: customer_group_id.as_deref(),
+            shop_id: Some(shop_id.as_str()),
+            user_id: Some(user_id.as_str()),
+        };
+        lines
+            .iter()
+            .map(|line| {
+                let rp = crate::pricing::rule_discount_pct(&rules, &rule_ctx, &line.product_id, line.qty, cart_subtotal);
+                round2((line.discount_pct + rp).clamp(0.0, 100.0))
+            })
+            .collect()
+    };
+
+    let mut subtotal = 0.0f64;
+    let mut total = 0.0f64;
+    let mut vat_total = 0.0f64;
+    for (line, eff) in lines.iter().zip(effective_pcts.iter()) {
         let gross = round2(line.qty * line.unit_price);
-        let line_total = crate::pricing::line_total(gross, line.discount_pct, &line.discount_mode);
+        let line_total = crate::pricing::line_total(gross, *eff, &line.discount_mode);
         let (_, vat) = vat_split(line_total, line.vat_rate);
         subtotal += gross;
         total += line_total;
@@ -228,10 +294,6 @@ pub async fn complete_sale(
     vat_total = round2(vat_total);
     let discount_total = round2(subtotal - total);
 
-    if has_discount {
-        require_permission(&user_id, &company_id, "pos.discount").await?;
-    }
-
     let (customer_part, customer_params) = match customer_id.as_deref().filter(|c| !c.is_empty()) {
         Some(c) => (
             "customer_id = type::record($customer_id)",
@@ -241,15 +303,31 @@ pub async fn complete_sale(
     };
 
     if hold {
+        // Задържаните сметки не прилагат ценови правила — те се начисляват при финалната продажба.
+        let mut h_subtotal = 0.0f64;
+        let mut h_total = 0.0f64;
+        let mut h_vat = 0.0f64;
+        for line in &lines {
+            let gross = round2(line.qty * line.unit_price);
+            let lt = crate::pricing::line_total(gross, line.discount_pct, &line.discount_mode);
+            let (_, vat) = vat_split(lt, line.vat_rate);
+            h_subtotal += gross;
+            h_total += lt;
+            h_vat += vat;
+        }
+        let h_subtotal = round2(h_subtotal);
+        let h_total = round2(h_total);
+        let h_vat = round2(h_vat);
+        let h_discount_total = round2(h_subtotal - h_total);
         let mut hold_params = customer_params.clone();
         hold_params.extend(params! {
             "company_id" => company_id,
             "shop_id" => shop_id,
             "user_id" => user_id,
-            "subtotal" => subtotal,
-            "discount_total" => discount_total,
-            "total" => total,
-            "vat_total" => vat_total,
+            "subtotal" => h_subtotal,
+            "discount_total" => h_discount_total,
+            "total" => h_total,
+            "vat_total" => h_vat,
             "note" => note.clone().filter(|s| !s.trim().is_empty()),
         });
         let sale: Sale = crate::db::fetch_one(
@@ -272,7 +350,7 @@ pub async fn complete_sale(
             let line_total = crate::pricing::line_total(gross, line.discount_pct, &line.discount_mode);
             let (net, vat) = vat_split(line_total, line.vat_rate);
             statements.push(format!(
-                "CREATE sale_line SET sale_id = type::record($sale_id), product_id = type::record($l{j}_product_id), product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name"
+                "CREATE sale_line SET sale_id = type::record($sale_id), product_id = type::record($l{j}_product_id), product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name, serial = $l{j}_serial"
             ));
             tx_params.push((format!("l{j}_product_id"), bind_ref(&line.product_id)));
             tx_params.push((format!("l{j}_product_name"), bind_ref(&line.name)));
@@ -286,9 +364,92 @@ pub async fn complete_sale(
             tx_params.push((format!("l{j}_total"), bind_ref(&line_total)));
             tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&line.unit_coeff)));
             tx_params.push((format!("l{j}_unit_name"), bind_ref(&line.unit_name)));
+            let serial_opt = line.serials.first().cloned().filter(|s| !s.trim().is_empty());
+            tx_params.push((format!("l{j}_serial"), bind_ref(&serial_opt)));
         }
         crate::db::transaction(statements, tx_params).await.map_err(ServerFnError::new)?;
         return Ok(sale);
+    }
+
+    // Серийни номера: продуктите със S/N изискват точно един наличен сериен номер на ред.
+    let product_serial_info: std::collections::HashMap<String, (bool, f64, Option<String>)> = query(
+        "SELECT id, track_serial, warranty_months, service_companies FROM product WHERE company_id = type::record($company_id)",
+        params!(company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .into_iter()
+    .filter_map(|r| {
+        let id = r.get("id")?.as_str()?.to_string();
+        let ts = r.get("track_serial").and_then(|v| v.as_bool()).unwrap_or(false);
+        let wm = r.get("warranty_months").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let sc = r.get("service_companies").and_then(|v| v.as_str()).map(|s| s.to_string());
+        Some((id, (ts, wm, sc)))
+    })
+    .collect();
+    let any_serial = lines
+        .iter()
+        .any(|l| product_serial_info.get(&l.product_id).map(|p| p.0).unwrap_or(false));
+    // (сериен номер, id на serial запис, warranty_until, гаранционни месеци, сервизна фирма)
+    type LineSerial = (String, String, Option<String>, f64, Option<String>);
+    let mut line_serial_info: Vec<Option<LineSerial>> = vec![None; lines.len()];
+    if any_serial || lines.iter().any(|l| !l.serials.is_empty()) {
+        let stock_serials = query(
+            "SELECT id, product_id, serial, warranty_months, service_company FROM serial WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND status = 'in_stock'",
+            params!(company_id, shop_id),
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+        let mut avail: std::collections::HashMap<(String, String), (String, f64, Option<String>)> =
+            std::collections::HashMap::new();
+        for r in stock_serials {
+            if let (Some(id), Some(pid), Some(sn)) = (
+                r.get("id").and_then(|v| v.as_str()),
+                r.get("product_id").and_then(|v| v.as_str()),
+                r.get("serial").and_then(|v| v.as_str()),
+            ) {
+                let wm = r.get("warranty_months").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let sc = r.get("service_company").and_then(|v| v.as_str()).map(|s| s.to_string());
+                avail.insert((pid.to_string(), sn.to_string()), (id.to_string(), wm, sc));
+            }
+        }
+        let mut used: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+        let today = crate::models::sofia_today();
+        for (j, line) in lines.iter().enumerate() {
+            let info = product_serial_info.get(&line.product_id);
+            let track_serial = info.map(|p| p.0).unwrap_or(false);
+            if !track_serial {
+                if !line.serials.is_empty() {
+                    return Err(ServerFnError::new("Продуктът не следи серийни номера."));
+                }
+                continue;
+            }
+            let base_qty = line.qty * if line.unit_coeff > 0.0 { line.unit_coeff } else { 1.0 };
+            if line.serials.len() != 1 || (base_qty - 1.0).abs() > 1e-6 {
+                return Err(ServerFnError::new("Продукт със серийни номера се продава по 1 бройка на ред."));
+            }
+            let sn = line.serials[0].trim().to_string();
+            if sn.is_empty() {
+                return Err(ServerFnError::new("Липсва сериен номер."));
+            }
+            let key = (line.product_id.clone(), sn.clone());
+            if !used.insert(key.clone()) {
+                return Err(ServerFnError::new(format!("Сериен номер {} е добавен повече от веднъж.", sn)));
+            }
+            let (serial_id, row_months, row_sc) = avail
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| ServerFnError::new(format!("Серийният номер {} не е наличен в склада на обекта.", sn)))?;
+            let (_, prod_months, prod_sc) = info.cloned().unwrap_or((true, 0.0, None));
+            let months = if row_months > 0.0 { row_months } else { prod_months };
+            let warranty_until = if months > 0.0 {
+                Some(crate::models::add_months_to_date(&today, months.round() as i64))
+            } else {
+                None
+            };
+            let service_company = row_sc.or(prod_sc);
+            line_serial_info[j] = Some((sn, serial_id, warranty_until, months, service_company));
+        }
     }
 
     let shift_id = shift_id
@@ -373,18 +534,18 @@ pub async fn complete_sale(
         ),
     ];
 
-    for (j, line) in lines.iter().enumerate() {
+    for (j, (line, eff)) in lines.iter().zip(effective_pcts.iter()).enumerate() {
         let gross = round2(line.qty * line.unit_price);
-        let line_total = crate::pricing::line_total(gross, line.discount_pct, &line.discount_mode);
+        let line_total = crate::pricing::line_total(gross, *eff, &line.discount_mode);
         let (net, vat) = vat_split(line_total, line.vat_rate);
         statements.push(format!(
-            "CREATE sale_line SET sale_id = $sale, product_id = type::record($l{j}_product_id), product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name"
+            "CREATE sale_line SET sale_id = $sale, product_id = type::record($l{j}_product_id), product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name, serial = $l{j}_serial"
         ));
         tx_params.push((format!("l{j}_product_id"), bind_ref(&line.product_id)));
         tx_params.push((format!("l{j}_product_name"), bind_ref(&line.name)));
         tx_params.push((format!("l{j}_qty"), bind_ref(&line.qty)));
         tx_params.push((format!("l{j}_unit_price"), bind_ref(&line.unit_price)));
-        tx_params.push((format!("l{j}_discount_pct"), bind_ref(&line.discount_pct)));
+        tx_params.push((format!("l{j}_discount_pct"), bind_ref(eff)));
         tx_params.push((format!("l{j}_discount_mode"), bind_ref(&crate::pricing::normalize_mode(&line.discount_mode))));
         tx_params.push((format!("l{j}_vat_rate"), bind_ref(&line.vat_rate)));
         tx_params.push((format!("l{j}_net"), bind_ref(&net)));
@@ -392,6 +553,17 @@ pub async fn complete_sale(
         tx_params.push((format!("l{j}_total"), bind_ref(&line_total)));
         tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&line.unit_coeff)));
         tx_params.push((format!("l{j}_unit_name"), bind_ref(&line.unit_name)));
+        let serial_opt: Option<String> = line_serial_info[j].as_ref().map(|x| x.0.clone());
+        tx_params.push((format!("l{j}_serial"), bind_ref(&serial_opt)));
+        if let Some((_, serial_id, warranty_until, months, service_company)) = &line_serial_info[j] {
+            statements.push(format!(
+                "UPDATE serial SET status = 'sold', sale_id = $sale, sold_at = time::now(), warranty_until = $l{j}_warranty_until, warranty_months = $l{j}_warranty_months, service_company = $l{j}_service_company WHERE id = type::record($l{j}_serial_id)"
+            ));
+            tx_params.push((format!("l{j}_serial_id"), bind_ref(serial_id)));
+            tx_params.push((format!("l{j}_warranty_until"), bind_ref(warranty_until)));
+            tx_params.push((format!("l{j}_warranty_months"), bind_ref(months)));
+            tx_params.push((format!("l{j}_service_company"), bind_ref(service_company)));
+        }
         if line.track_stock {
             // Наличността е в основна мерна единица: количество × коефициент.
             let base_qty = round2(line.qty * line.unit_coeff);

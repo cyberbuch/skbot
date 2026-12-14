@@ -195,21 +195,25 @@ pub fn Documents() -> Element {
     // ТО на клиента по подразбиране.
     let mut push_product = move |p: Product| {
         let mut list = lines();
-        if let Some(x) = list.iter_mut().find(|l| l.product_id == p.id.clone().unwrap_or_default() && !l.product_id.is_empty()) {
-            x.qty = crate::models::round2(x.qty + 1.0);
-        } else {
-            list.push(DocLineInput {
-                product_id: p.id.clone().unwrap_or_default(),
-                name: p.name.clone(),
-                unit_name: p.unit_name.clone().unwrap_or_default(),
-                qty: 1.0,
-                unit_price: crate::models::round2(p.price * rate_now),
-                discount_pct: cust_disc,
-                discount_mode: cust_mode.clone(),
-                vat_rate: p.vat_rate,
-                unit_coeff: 1.0,
-            });
+        if !p.track_serial {
+            if let Some(x) = list.iter_mut().find(|l| l.product_id == p.id.clone().unwrap_or_default() && !l.product_id.is_empty()) {
+                x.qty = crate::models::round2(x.qty + 1.0);
+                lines.set(list);
+                return;
+            }
         }
+        list.push(DocLineInput {
+            product_id: p.id.clone().unwrap_or_default(),
+            name: p.name.clone(),
+            unit_name: p.unit_name.clone().unwrap_or_default(),
+            qty: 1.0,
+            unit_price: crate::models::round2(p.price * rate_now),
+            discount_pct: cust_disc,
+            discount_mode: cust_mode.clone(),
+            vat_rate: p.vat_rate,
+            unit_coeff: 1.0,
+            serial: None,
+        });
         lines.set(list);
     };
     let mut push_enter = push_product.clone();
@@ -541,6 +545,7 @@ pub fn Documents() -> Element {
                                     discount_mode: "pct".to_string(),
                                     vat_rate: 20.0,
                                     unit_coeff: 1.0,
+                                    serial: None,
                                 });
                                 lines.set(list);
                             },
@@ -598,12 +603,16 @@ pub fn Documents() -> Element {
                 } else {
                     table { class: "table",
                         thead { tr {
-                            th { "Продукт" } th { "Колич." } th { "Цена" } th { "Отстъпка %" } th { "ДДС" } th { "Сума" } th { "" }
+                            th { "Продукт" } th { "Колич." } th { "Сериен №" } th { "Цена" } th { "Отстъпка %" } th { "ДДС" } th { "Сума" } th { "" }
                         } }
                         tbody {
                             for (idx, l) in lines().iter().enumerate() {
                                 {
                                     let lsum = line_sum(l);
+                                    let track_serial = product_list.iter()
+                                        .find(|p| p.id.as_deref() == Some(l.product_id.as_str()))
+                                        .map(|p| p.track_serial)
+                                        .unwrap_or(false);
                                     rsx! {
                                         tr { key: "{idx}",
                                             td {
@@ -619,19 +628,43 @@ pub fn Documents() -> Element {
                                                 }
                                             }
                                             td {
-                                                input {
-                                                    class: "form-input",
-                                                    style: "width: 80px;",
-                                                    r#type: "number",
-                                                    min: "0",
-                                                    step: "1",
-                                                    value: "{l.qty}",
-                                                    oninput: move |e| {
-                                                        let v = e.value().parse::<f64>().unwrap_or(0.0);
-                                                        let mut list = lines();
-                                                        if let Some(x) = list.get_mut(idx) { x.qty = if v.is_finite() { v } else { 0.0 }; }
-                                                        lines.set(list);
-                                                    },
+                                                if track_serial {
+                                                    span { style: "font-weight: 600;", "1" }
+                                                } else {
+                                                    input {
+                                                        class: "form-input",
+                                                        style: "width: 80px;",
+                                                        r#type: "number",
+                                                        min: "0",
+                                                        step: "1",
+                                                        value: "{l.qty}",
+                                                        oninput: move |e| {
+                                                            let v = e.value().parse::<f64>().unwrap_or(0.0);
+                                                            let mut list = lines();
+                                                            if let Some(x) = list.get_mut(idx) { x.qty = if v.is_finite() { v } else { 0.0 }; }
+                                                            lines.set(list);
+                                                        },
+                                                    }
+                                                }
+                                            }
+                                            td {
+                                                if track_serial {
+                                                    input {
+                                                        class: "form-input",
+                                                        style: "width: 170px;",
+                                                        placeholder: "S/N (сканирай/въведи)",
+                                                        value: "{l.serial.clone().unwrap_or_default()}",
+                                                        oninput: move |e| {
+                                                            let v = e.value();
+                                                            let mut list = lines();
+                                                            if let Some(x) = list.get_mut(idx) {
+                                                                x.serial = if v.trim().is_empty() { None } else { Some(v) };
+                                                            }
+                                                            lines.set(list);
+                                                        },
+                                                    }
+                                                } else {
+                                                    span { style: "color: #b0bec5;", "—" }
                                                 }
                                             }
                                             td {

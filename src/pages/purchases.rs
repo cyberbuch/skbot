@@ -237,7 +237,60 @@ pub async fn create_restock_order(
 }
 
 #[server]
-pub async fn receive_purchase(user_id: String, company_id: String, id: String) -> Result<(), ServerFnError> {
+pub async fn fetch_serial_lines(
+    user_id: String,
+    company_id: String,
+    purchase_id: String,
+) -> Result<Vec<(String, String, f64)>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::query;
+    use crate::server::guard::require_permission;
+
+    require_permission(&user_id, &company_id, "purchases.manage").await?;
+    let prods = query(
+        "SELECT id, track_serial FROM product WHERE company_id = type::record($company_id)",
+        params!(company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let serial_products: std::collections::HashSet<String> = prods
+        .into_iter()
+        .filter(|r| r.get("track_serial").and_then(|v| v.as_bool()).unwrap_or(false))
+        .filter_map(|r| r.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+        .collect();
+    if serial_products.is_empty() {
+        return Ok(vec![]);
+    }
+    let lines = query(
+        "SELECT id, product_id, product_name, qty, unit_coeff FROM purchase_line WHERE purchase_id = type::record($purchase_id)",
+        params!(purchase_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let mut out = vec![];
+    for l in lines {
+        let pid = l.get("product_id").and_then(|v| v.as_str()).unwrap_or("");
+        if !serial_products.contains(pid) {
+            continue;
+        }
+        let id = l.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = l.get("product_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let qty = l.get("qty").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let coeff = l.get("unit_coeff").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let coeff = if coeff > 0.0 { coeff } else { 1.0 };
+        out.push((id, name, crate::models::round2(qty * coeff)));
+    }
+    Ok(out)
+}
+
+#[server]
+pub async fn receive_purchase(
+    user_id: String,
+    company_id: String,
+    id: String,
+    serials: Vec<(String, String)>,
+) -> Result<(), ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "purchase.receive", "purchase", &id, "").await;
@@ -268,6 +321,15 @@ pub async fn receive_purchase(user_id: String, company_id: String, id: String) -
 
     let shop_key = record_key(&purchase.shop_id);
     let is_return = purchase.kind == "return";
+    let mut serials_by_line: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for (lid, sn) in &serials {
+        let sn = sn.trim().to_string();
+        if sn.is_empty() {
+            continue;
+        }
+        serials_by_line.entry(lid.clone()).or_default().push(sn);
+    }
+    let mut used_serials: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut tx_params = params! {
         "id" => id,
         "company_id" => company_id,
@@ -282,7 +344,7 @@ pub async fn receive_purchase(user_id: String, company_id: String, id: String) -
             None => continue,
         };
         let prod = query(
-            "SELECT track_stock, is_service FROM ONLY type::record($pid)",
+            "SELECT track_stock, is_service, track_serial, warranty_months, service_companies FROM ONLY type::record($pid)",
             params! { "pid" => pid },
         )
         .await
@@ -292,12 +354,46 @@ pub async fn receive_purchase(user_id: String, company_id: String, id: String) -
         if !tracked {
             continue;
         }
+        let track_serial = prod.first().and_then(|v| v.get("track_serial")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let warranty_months = prod.first().and_then(|v| v.get("warranty_months")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let service_companies = prod.first().and_then(|v| v.get("service_companies")).and_then(|v| v.as_str()).map(|s| s.to_string());
+        let line_id = line.id.clone().unwrap_or_default();
+        let line_serials: Vec<String> = if track_serial {
+            serials_by_line.get(&line_id).cloned().unwrap_or_default()
+        } else {
+            vec![]
+        };
+        if !track_serial && !serials_by_line.get(&line_id).map(|v| v.is_empty()).unwrap_or(true) {
+            return Err(ServerFnError::new(format!("Продуктът „{}“ не следи серийни номера.", line.product_name)));
+        }
         let stock_id = format!("stock:{}_{}", shop_key, record_key(pid));
         // Доставките може да са в опаковка: наличността е в основни единици.
         let coeff = if line.unit_coeff > 0.0 { line.unit_coeff } else { 1.0 };
         let base_qty = crate::models::round2(line.qty * coeff);
         // Връщане към доставчик: наличността се изтегля (отрицателно движение).
         let sign = if is_return { -1.0 } else { 1.0 };
+        if track_serial {
+            let expected = base_qty.round() as usize;
+            if expected == 0 || (base_qty - expected as f64).abs() > 1e-6 {
+                return Err(ServerFnError::new(format!(
+                    "Невалидно количество за продукт със серийни номера: {}",
+                    line.product_name
+                )));
+            }
+            if line_serials.len() != expected {
+                return Err(ServerFnError::new(format!(
+                    "Въведете {} сериен(ни) номер(а) за „{}“.",
+                    expected, line.product_name
+                )));
+            }
+            for sn in &line_serials {
+                if !used_serials.insert(sn.clone()) {
+                    return Err(ServerFnError::new(format!("Сериен номер {} е въведен повече от веднъж.", sn)));
+                }
+            }
+            tx_params.push((format!("r{k}_wm"), bind_ref(&warranty_months)));
+            tx_params.push((format!("r{k}_sc"), bind_ref(&service_companies)));
+        }
         statements.push(format!(
             "UPSERT type::record($r{k}_stock_id) SET shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), qty = (qty ?? 0) + $r{k}_qty"
         ));
@@ -327,6 +423,25 @@ pub async fn receive_purchase(user_id: String, company_id: String, id: String) -
                     "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), qty = -$r{k}_rem, kind = 'return', ref_id = {ref_expr}, user_id = type::record($user_id), created_at = time::now()"
                 ));
             }
+            if track_serial {
+                let rows = query(
+                    "SELECT id, serial FROM serial WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND product_id = type::record($r{k}_pid) AND status = 'in_stock'",
+                    params! { "company_id" => company_id.clone(), "shop_id" => purchase.shop_id.clone(), "pid" => pid.to_string() },
+                )
+                .await
+                .map_err(ServerFnError::new)?;
+                for (j, sn) in line_serials.iter().enumerate() {
+                    let found = rows.iter().find(|r| r.get("serial").and_then(|v| v.as_str()) == Some(sn.as_str()));
+                    let sid = found
+                        .and_then(|r| r.get("id"))
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| ServerFnError::new(format!("Серийният номер {} не е наличен в склада.", sn)))?;
+                    statements.push(format!(
+                        "UPDATE serial SET status = 'returned_supplier', shop_id = NONE WHERE id = type::record($r{k}_ser{j}_id)"
+                    ));
+                    tx_params.push((format!("r{k}_ser{j}_id"), bind_ref(&sid.to_string())));
+                }
+            }
         } else {
             // Доставната цена за основна единица (нетно) — за партидата и себестойността.
             let unit_cost = crate::models::round2(line.price / coeff);
@@ -339,6 +454,14 @@ pub async fn receive_purchase(user_id: String, company_id: String, id: String) -
             statements.push(format!(
                 "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), qty = $r{k}_base_qty, kind = 'purchase', ref_id = type::record($id), batch_id = $b, user_id = type::record($user_id), created_at = time::now()"
             ));
+            if track_serial {
+                for (j, sn) in line_serials.iter().enumerate() {
+                    statements.push(format!(
+                        "CREATE serial SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), serial = $r{k}_ser{j}, status = 'in_stock', purchase_id = type::record($id), batch_id = $b, warranty_months = $r{k}_wm, service_company = $r{k}_sc, created_at = time::now()"
+                    ));
+                    tx_params.push((format!("r{k}_ser{j}"), bind_ref(sn)));
+                }
+            }
         }
     }
     statements.push(
@@ -464,6 +587,10 @@ pub fn Purchases() -> Element {
     let mut edit_note = use_signal(|| String::new());
     let mut edit_lines = use_signal(|| Vec::<PurchaseLineInput>::new());
     let mut edit_kind = use_signal(|| "purchase".to_string());
+    let mut serial_modal = use_signal(|| false);
+    let mut serial_purchase_id = use_signal(|| String::new());
+    let mut serial_lines = use_signal(|| Vec::<(String, String, f64)>::new());
+    let mut serial_texts = use_signal(|| Vec::<String>::new());
 
     let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
@@ -504,11 +631,21 @@ pub fn Purchases() -> Element {
         let cid = r_company.clone();
         error.set(None);
         spawn(async move {
-            match receive_purchase(uid, cid, id).await {
-                Ok(()) => {
-                    notice.set(Some("Доставката е приета — наличностите са обновени.".to_string()));
-                    tick += 1;
+            match fetch_serial_lines(uid.clone(), cid.clone(), id.clone()).await {
+                Ok(lines) if !lines.is_empty() => {
+                    serial_purchase_id.set(id);
+                    let count = lines.len();
+                    serial_lines.set(lines);
+                    serial_texts.set(vec![String::new(); count]);
+                    serial_modal.set(true);
                 }
+                Ok(_) => match receive_purchase(uid, cid, id, vec![]).await {
+                    Ok(()) => {
+                        notice.set(Some("Доставката е приета — наличностите са обновени.".to_string()));
+                        tick += 1;
+                    }
+                    Err(e) => error.set(Some(e.to_string())),
+                },
                 Err(e) => error.set(Some(e.to_string())),
             }
         });
@@ -612,6 +749,33 @@ pub fn Purchases() -> Element {
         spawn(async move {
             match update_purchase(uid, cid, id, sup, inv, date, note, ls, kind).await {
                 Ok(()) => { show_edit.set(false); notice.set(Some("Доставката е обновена.".to_string())); tick += 1; }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
+
+    let sc_user = user_id.clone();
+    let sc_company = company_id.clone();
+    let on_confirm_serials = move |_| {
+        let uid = sc_user.clone();
+        let cid = sc_company.clone();
+        let id = serial_purchase_id();
+        let lines = serial_lines();
+        let texts = serial_texts();
+        let mut serials: Vec<(String, String)> = vec![];
+        for ((lid, _, _), text) in lines.iter().zip(texts.iter()) {
+            for sn in text.split(['\n', ',', ';']).map(str::trim).filter(|s| !s.is_empty()) {
+                serials.push((lid.clone(), sn.to_string()));
+            }
+        }
+        error.set(None);
+        spawn(async move {
+            match receive_purchase(uid, cid, id, serials).await {
+                Ok(()) => {
+                    serial_modal.set(false);
+                    notice.set(Some("Доставката е приета — наличностите са обновени.".to_string()));
+                    tick += 1;
+                }
                 Err(e) => error.set(Some(e.to_string())),
             }
         });
@@ -855,6 +1019,36 @@ pub fn Purchases() -> Element {
             div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
                 Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_edit.set(false) }
                 Button { text: "Запази".to_string(), variant: Some("primary".to_string()), onclick: on_save_edit }
+            }
+        }
+
+        Modal {
+            is_open: serial_modal(),
+            title: "Серийни номера при приемане".to_string(),
+            on_close: move |_| serial_modal.set(false),
+            p { style: "color: #7f8c8d; font-size: 13px; margin-top: 0;",
+                "Въведете по един сериен номер на ред (или разделени със запетая). Очакван брой: колкото е количеството в основни единици."
+            }
+            for (idx, (_, pname, qty)) in serial_lines().into_iter().enumerate() {
+                div { key: "{idx}", class: "form-group",
+                    label { class: "form-label", "{pname} — очаквани {qty:.0} серийни номера" }
+                    textarea {
+                        class: "form-input",
+                        style: "height: auto; min-height: 60px;",
+                        rows: "4",
+                        value: "{serial_texts().get(idx).cloned().unwrap_or_default()}",
+                        oninput: move |e| {
+                            let mut t = serial_texts();
+                            if t.len() <= idx { t.resize(idx + 1, String::new()); }
+                            t[idx] = e.value();
+                            serial_texts.set(t);
+                        }
+                    }
+                }
+            }
+            div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
+                Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| serial_modal.set(false) }
+                Button { text: "Приеми".to_string(), variant: Some("success".to_string()), onclick: on_confirm_serials }
             }
         }
     }

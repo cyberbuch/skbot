@@ -132,6 +132,14 @@ h1 {
 
 .lead strong { color: var(--text); }
 
+.oss-note {
+  margin: 18px 0 0;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+.oss-note strong { color: var(--accent); }
+.oss-note a { color: var(--accent-2); }
+
 .cta {
   display: flex;
   flex-wrap: wrap;
@@ -342,6 +350,8 @@ h1 {
 }
 
 .footer-domain { color: var(--accent); font-weight: 600; }
+.footer a { color: var(--accent-2); }
+.about a { color: var(--accent-2); }
 
 @media (max-width: 860px) {
   .hero-grid { grid-template-columns: 1fr; gap: 36px; }

@@ -1,7 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
-use crate::models::{Batch, StockMove, StockRow};
+use crate::models::{Batch, SerialItem, StockMove, StockRow};
 use crate::pages::purchases::create_restock_order;
 use crate::params;
 use dioxus::prelude::*;
@@ -98,6 +98,50 @@ async fn fetch_stock_moves(
     .map_err(ServerFnError::new)
 }
 
+#[server]
+async fn fetch_serials(
+    user_id: String,
+    company_id: String,
+    shop_id: String,
+) -> Result<Vec<SerialItem>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::fetch_all;
+    use crate::server::guard::require_member;
+
+    require_member(&user_id, &company_id).await?;
+    fetch_all(
+        "SELECT *, product_id.name AS product_name FROM serial WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) ORDER BY status ASC, product_name ASC, serial ASC",
+        params!(company_id, shop_id),
+    )
+    .await
+    .map_err(ServerFnError::new)
+}
+
+#[cfg(feature = "web")]
+fn open_warranty_card(item: &SerialItem) {
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    }
+    let product = esc(item.product_name.as_deref().unwrap_or(""));
+    let serial = esc(&item.serial);
+    let months = if item.warranty_months > 0.0 { format!("{} месеца", item.warranty_months) } else { "—".to_string() };
+    let until = esc(item.warranty_until.as_deref().unwrap_or("—"));
+    let service = esc(item.service_company.as_deref().unwrap_or("—"));
+    let sold_raw = item.sold_at.as_deref().map(|s| s.chars().take(10).collect::<String>()).unwrap_or_else(|| "—".to_string());
+    let sold_at = esc(&sold_raw);
+    let html = format!(
+        "<!doctype html><html lang=\"bg\"><head><meta charset=\"utf-8\"><title>Гаранционна карта — {serial}</title><style>body{{font-family:Arial,sans-serif;max-width:720px;margin:30px auto;padding:20px;border:2px solid #2c3e50;border-radius:10px;color:#1a252f}}h1{{font-size:20px;text-align:center;margin-top:0}}table{{width:100%;border-collapse:collapse;margin-top:16px}}td{{padding:10px 8px;border-bottom:1px solid #d1d8e0}}td:first-child{{color:#7f8c8d;width:42%}}@media print{{body{{border:2px solid #2c3e50}}}}</style></head><body><h1>ГАРАНЦИОННА КАРТА</h1><table><tr><td>Продукт</td><td><b>{product}</b></td></tr><tr><td>Сериен номер (S/N)</td><td><b>{serial}</b></td></tr><tr><td>Гаранционен срок</td><td>{months}</td></tr><tr><td>Гаранцията е валидна до</td><td><b>{until}</b></td></tr><tr><td>Сервизни фирми</td><td>{service}</td></tr><tr><td>Дата на продажба</td><td>{sold_at}</td></tr></table><p style=\"margin-top:24px;font-size:12px;color:#7f8c8d\">Картата се пази и представя при предявяване на гаранционна претенция.</p></body></html>"
+    );
+    if let Some(w) = web_sys::window() {
+        let enc = js_sys::encode_uri_component(&html).as_string().unwrap_or_default();
+        let _ = w.open_with_url_and_target(&format!("data:text/html;charset=utf-8,{}", enc), "_blank");
+    }
+}
+
+#[cfg(not(feature = "web"))]
+fn open_warranty_card(_item: &SerialItem) {}
+
 #[component]
 pub fn Stock() -> Element {
     let mut tick = use_signal(|| 0u32);
@@ -117,6 +161,8 @@ pub fn Stock() -> Element {
     let mut transfer_to = use_signal(|| String::new());
     let mut transfer_qty = use_signal(|| String::new());
     let mut transfer_note = use_signal(|| String::new());
+    let mut show_serials = use_signal(|| false);
+    let mut warranty_card = use_signal(|| None::<SerialItem>);
 
     let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
@@ -244,6 +290,20 @@ pub fn Stock() -> Element {
         }
     })?;
 
+    let se_user = user_id.clone();
+    let se_company = company_id.clone();
+    let se_shop = shop_id.clone();
+    let serials = use_server_future(move || {
+        let _ = tick();
+        let uid = se_user.clone();
+        let cid = se_company.clone();
+        let sid = se_shop.clone();
+        async move {
+            if cid.is_empty() || sid.is_empty() { return Ok(vec![]); }
+            fetch_serials(uid, cid, sid).await
+        }
+    })?;
+
     let a_user = user_id.clone();
     let a_company = company_id.clone();
     let a_shop = shop_id.clone();
@@ -309,6 +369,11 @@ pub fn Stock() -> Element {
                         text: if show_batches() { "Скрий партидите".to_string() } else { "Партиди".to_string() },
                         variant: Some("secondary".to_string()),
                         onclick: move |_| show_batches.set(!show_batches())
+                    }
+                    Button {
+                        text: "Серийни номера".to_string(),
+                        variant: Some("secondary".to_string()),
+                        onclick: move |_| { show_serials.set(true); tick += 1; }
                     }
                     Button {
                         text: if show_moves() { "Скрий движенията".to_string() } else { "Движения".to_string() },
@@ -578,6 +643,101 @@ pub fn Stock() -> Element {
             div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
                 Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| transfer_product.set(None) }
                 Button { text: "Изпрати трансфера".to_string(), variant: Some("primary".to_string()), onclick: move |_| on_transfer(()) }
+            }
+        }
+
+        Modal {
+            is_open: show_serials(),
+            title: "Серийни номера (S/N)".to_string(),
+            on_close: move |_| show_serials.set(false),
+            match &*serials.read() {
+                Some(Ok(list)) => rsx! {
+                    if list.is_empty() {
+                        p { style: "color: #7f8c8d;", "Няма серийни номера за този обект." }
+                    } else {
+                        div { style: "max-height: 60vh; overflow-y: auto;",
+                            table { class: "table",
+                                thead { tr {
+                                    th { "Продукт" } th { "S/N" } th { "Статус" }
+                                    th { "Гаранция до" } th { "Сервиз" } th { "" }
+                                } }
+                                tbody {
+                                    for item in list.iter() {
+                                        {
+                                            let status_label = match item.status.as_str() {
+                                                "in_stock" => "В наличност",
+                                                "sold" => "Продаден",
+                                                "returned_supplier" => "Върнат на доставчик",
+                                                _ => item.status.as_str(),
+                                            };
+                                            let item_card = item.clone();
+                                            let warranty_text = item.warranty_until.clone().unwrap_or_else(|| {
+                                                if item.warranty_months > 0.0 { format!("{} мес.", item.warranty_months) } else { "—".to_string() }
+                                            });
+                                            let service_text = item.service_company.clone().unwrap_or_else(|| "—".to_string());
+                                            rsx! {
+                                                tr { key: "{item.id.clone().unwrap_or_default()}",
+                                                    td { "{item.product_name.clone().unwrap_or_default()}" }
+                                                    td { style: "font-weight: 600;", "{item.serial}" }
+                                                    td { "{status_label}" }
+                                                    td { "{warranty_text}" }
+                                                    td { "{service_text}" }
+                                                    td {
+                                                        Button {
+                                                            text: "Гаранционна карта".to_string(),
+                                                            variant: Some("secondary".to_string()),
+                                                            onclick: move |_| warranty_card.set(Some(item_card.clone()))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(Err(e)) => rsx! { Alert { message: e.to_string(), alert_type: Some("danger".to_string()) } },
+                None => rsx! { LoadingSpinner {} },
+            }
+        }
+
+        Modal {
+            is_open: warranty_card().is_some(),
+            title: "Гаранционна карта".to_string(),
+            on_close: move |_| warranty_card.set(None),
+            if let Some(item) = warranty_card() {
+                {
+                    let until_text = item.warranty_until.clone().unwrap_or_else(|| "—".to_string());
+                    let service_text = item.service_company.clone().unwrap_or_else(|| "—".to_string());
+                    let sold_text = item.sold_at.as_deref().map(|s| s.chars().take(10).collect::<String>()).unwrap_or_else(|| "—".to_string());
+                    rsx! {
+                        div { style: "border: 2px solid #2c3e50; border-radius: 10px; padding: 16px;",
+                            h3 { style: "margin-top: 0; text-align: center;", "ГАРАНЦИОННА КАРТА" }
+                            div { style: "display: grid; grid-template-columns: 180px 1fr; gap: 6px 12px; font-size: 14px;",
+                                span { style: "color: #7f8c8d;", "Продукт" } strong { "{item.product_name.clone().unwrap_or_default()}" }
+                                span { style: "color: #7f8c8d;", "Сериен номер (S/N)" } strong { "{item.serial}" }
+                                span { style: "color: #7f8c8d;", "Гаранционен срок" } span { "{item.warranty_months:.0} месеца" }
+                                span { style: "color: #7f8c8d;", "Валидна до" } strong { "{until_text}" }
+                                span { style: "color: #7f8c8d;", "Сервизни фирми" } span { "{service_text}" }
+                                span { style: "color: #7f8c8d;", "Дата на продажба" } span { "{sold_text}" }
+                            }
+                        }
+                    }
+                }
+                div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
+                    Button { text: "Затвори".to_string(), variant: Some("secondary".to_string()), onclick: move |_| warranty_card.set(None) }
+                    Button {
+                        text: "Печат".to_string(),
+                        variant: Some("primary".to_string()),
+                        onclick: move |_| {
+                            if let Some(item) = warranty_card() {
+                                open_warranty_card(&item);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
