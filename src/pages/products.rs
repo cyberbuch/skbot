@@ -4,6 +4,7 @@ use crate::components::forms::{CheckboxInput, SelectInput, TextInput};
 use crate::models::{Product, VAT_RATES};
 use crate::pages::categories::fetch_categories;
 use crate::pages::units::fetch_units;
+use crate::params;
 use dioxus::prelude::*;
 
 /// Read an image file in the browser and downscale it to a ≤240px JPEG
@@ -81,14 +82,13 @@ pub async fn fetch_products(user_id: String, company_id: String) -> Result<Vec<P
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT *, category_id.name AS category_name, unit_id.short_name AS unit_name, second_unit_id.name AS second_unit_name FROM product WHERE company_id = type::record({}) ORDER BY name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT *, category_id.name AS category_name, unit_id.short_name AS unit_name, second_unit_id.name AS second_unit_name FROM product WHERE company_id = type::record($company_id) ORDER BY name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -117,7 +117,6 @@ async fn save_product(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
@@ -137,44 +136,92 @@ async fn save_product(
 
     if let Some(bc) = barcode.as_deref().filter(|b| !b.trim().is_empty()) {
         let exclude = match &id {
-            Some(id) => format!(" AND id != type::record({})", sq(id)),
-            None => String::new(),
+            Some(_) => " AND id != type::record($id)",
+            None => "",
         };
-        let dup = query(&format!(
-            "SELECT id FROM product WHERE company_id = type::record({}) AND barcode = {}{} LIMIT 1",
-            sq(&company_id), sq(bc), exclude
-        ))
-        .await
-        .map_err(ServerFnError::new)?;
+        let sql = format!(
+            "SELECT id FROM product WHERE company_id = type::record($company_id) AND barcode = $barcode{} LIMIT 1",
+            exclude
+        );
+        let binds = match &id {
+            Some(id) => params! { "company_id" => company_id, "barcode" => bc, "id" => id.as_str() },
+            None => params! { "company_id" => company_id, "barcode" => bc },
+        };
+        let dup = query(&sql, binds)
+            .await
+            .map_err(ServerFnError::new)?;
         if !dup.is_empty() {
             return Err(ServerFnError::new("Вече има продукт с този баркод."));
         }
     }
 
-    let cat_part = match &category_id {
-        Some(c) if !c.is_empty() => format!("category_id = type::record({})", sq(c)),
-        _ => "category_id = NONE".to_string(),
+    let category_id = category_id.filter(|c| !c.is_empty());
+    let cat_part = match category_id {
+        Some(_) => "category_id = type::record($category_id)",
+        None => "category_id = NONE",
     };
-    let unit_part = match &unit_id {
-        Some(u) if !u.is_empty() => format!("unit_id = type::record({})", sq(u)),
-        _ => "unit_id = NONE".to_string(),
+    let unit_id = unit_id.filter(|u| !u.is_empty());
+    let unit_part = match unit_id {
+        Some(_) => "unit_id = type::record($unit_id)",
+        None => "unit_id = NONE",
     };
-    let second_unit_part = match &second_unit_id {
-        Some(u) if !u.is_empty() => format!("second_unit_id = type::record({})", sq(u)),
-        _ => "second_unit_id = NONE".to_string(),
+    let second_unit_id = second_unit_id.filter(|u| !u.is_empty());
+    let second_unit_part = match second_unit_id {
+        Some(_) => "second_unit_id = type::record($second_unit_id)",
+        None => "second_unit_id = NONE",
     };
     let coeff = if unit_coeff.is_finite() && unit_coeff > 0.0 { unit_coeff } else { 1.0 };
 
     let fields = format!(
-        "company_id = type::record({}), name = {}, sku = {}, barcode = {}, {}, {}, {}, unit_coeff = {}, vat_rate = {}, price = {}, purchase_price = {}, min_qty = {}, nominal_qty = {}, track_stock = {}, is_service = {}, image = {}, is_active = true",
-        sq(&company_id), sq(&name), sq_opt(&sku), sq_opt(&barcode), cat_part, unit_part, second_unit_part,
-        sq_f64(coeff), sq_f64(vat_rate), sq_f64(price), sq_f64(purchase_price), sq_f64(min_qty), sq_f64(nominal_qty), track_stock, is_service, sq_opt(&image)
+        "company_id = type::record($company_id), name = $name, sku = $sku, barcode = $barcode, {}, {}, {}, unit_coeff = $unit_coeff, vat_rate = $vat_rate, price = $price, purchase_price = $purchase_price, min_qty = $min_qty, nominal_qty = $nominal_qty, track_stock = $track_stock, is_service = $is_service, image = $image, is_active = true",
+        cat_part, unit_part, second_unit_part
     );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE product SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            format!("UPDATE type::record($id) SET {}", fields),
+            params! {
+                "id" => id,
+                "company_id" => company_id,
+                "name" => name,
+                "sku" => sku.clone().filter(|s| !s.trim().is_empty()),
+                "barcode" => barcode.clone().filter(|s| !s.trim().is_empty()),
+                "category_id" => category_id,
+                "unit_id" => unit_id,
+                "second_unit_id" => second_unit_id,
+                "unit_coeff" => coeff,
+                "vat_rate" => vat_rate,
+                "price" => price,
+                "purchase_price" => purchase_price,
+                "min_qty" => min_qty,
+                "nominal_qty" => nominal_qty,
+                "track_stock" => track_stock,
+                "is_service" => is_service,
+                "image" => image.clone().filter(|s| !s.trim().is_empty()),
+            },
+        ),
+        None => (
+            format!("CREATE product SET {}", fields),
+            params! {
+                "company_id" => company_id,
+                "name" => name,
+                "sku" => sku.clone().filter(|s| !s.trim().is_empty()),
+                "barcode" => barcode.clone().filter(|s| !s.trim().is_empty()),
+                "category_id" => category_id,
+                "unit_id" => unit_id,
+                "second_unit_id" => second_unit_id,
+                "unit_coeff" => coeff,
+                "vat_rate" => vat_rate,
+                "price" => price,
+                "purchase_price" => purchase_price,
+                "min_qty" => min_qty,
+                "nominal_qty" => nominal_qty,
+                "track_stock" => track_stock,
+                "is_service" => is_service,
+                "image" => image.clone().filter(|s| !s.trim().is_empty()),
+            },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(&sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -183,13 +230,15 @@ async fn toggle_product_active(user_id: String, company_id: String, id: String, 
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
-    query(&format!("UPDATE type::record({}) SET is_active = {}", sq(&id), active))
-        .await
-        .map_err(ServerFnError::new)?;
+    query(
+        "UPDATE type::record($id) SET is_active = $active",
+        params!(id, active),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     Ok(())
 }
 

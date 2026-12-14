@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::models::{Purchase, PurchaseLine, PurchaseLineInput};
 use crate::pages::suppliers::fetch_suppliers;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,18 +10,24 @@ pub async fn fetch_purchases(user_id: String, company_id: String, shop_id: Optio
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    let shop_filter = match &shop_id {
-        Some(sid) if !sid.is_empty() => format!(" AND shop_id = type::record({})", sq(sid)),
-        _ => String::new(),
+    let (shop_filter, mut binds) = match &shop_id {
+        Some(sid) if !sid.is_empty() => (
+            " AND shop_id = type::record($shop_id)",
+            params! { "shop_id" => sid.as_str() },
+        ),
+        _ => ("", params!()),
     };
-    fetch_all(&format!(
-        "SELECT *, supplier_id.name AS supplier_name FROM purchase WHERE company_id = type::record({}){} ORDER BY created_at DESC LIMIT 100",
-        sq(&company_id), shop_filter
-    ))
+    binds.extend(params!(company_id));
+    fetch_all(
+        &format!(
+            "SELECT *, supplier_id.name AS supplier_name FROM purchase WHERE company_id = type::record($company_id){} ORDER BY created_at DESC LIMIT 100",
+            shop_filter
+        ),
+        binds,
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -30,21 +37,20 @@ pub async fn fetch_purchase_detail(user_id: String, company_id: String, id: Stri
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    let purchase: Purchase = fetch_one(&format!(
-        "SELECT *, supplier_id.name AS supplier_name FROM ONLY type::record({})",
-        sq(&id)
-    ))
+    let purchase: Purchase = fetch_one(
+        "SELECT *, supplier_id.name AS supplier_name FROM ONLY type::record($id)",
+        params!(id),
+    )
     .await
     .map_err(ServerFnError::new)?
     .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
-    let lines = fetch_all(&format!(
-        "SELECT *, product_id.barcode AS barcode FROM purchase_line WHERE purchase_id = type::record({})",
-        sq(&id)
-    ))
+    let lines = fetch_all(
+        "SELECT *, product_id.barcode AS barcode FROM purchase_line WHERE purchase_id = type::record($id)",
+        params!(id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok((purchase, lines))
@@ -55,7 +61,6 @@ pub async fn find_product_by_barcode(user_id: String, company_id: String, code: 
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_one;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
@@ -63,10 +68,10 @@ pub async fn find_product_by_barcode(user_id: String, company_id: String, code: 
     if code.is_empty() {
         return Ok(None);
     }
-    let product = fetch_one(&format!(
-        "SELECT *, category_id.name AS category_name, unit_id.short_name AS unit_name FROM product WHERE company_id = type::record({}) AND is_active = true AND (barcode = {} OR sku = {}) LIMIT 1",
-        sq(&company_id), sq(code), sq(code)
-    ))
+    let product = fetch_one(
+        "SELECT *, category_id.name AS category_name, unit_id.short_name AS unit_name FROM product WHERE company_id = type::record($company_id) AND is_active = true AND (barcode = $code OR sku = $code) LIMIT 1",
+        params! { "company_id" => company_id, "code" => code },
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(product)
@@ -87,7 +92,7 @@ pub async fn save_purchase(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::transaction_multi;
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
+    use crate::db_helpers::bind_ref;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "purchases.manage").await?;
@@ -115,35 +120,53 @@ pub async fn save_purchase(
     let kind = if is_return { "return" } else { "purchase" };
     let (total, vat_total) = if is_return { (-total, -vat_total) } else { (total, vat_total) };
 
-    let supplier_part = match supplier_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(s) => format!("supplier_id = type::record({})", sq(s)),
-        None => "supplier_id = NONE".to_string(),
+    let (supplier_part, mut tx_params) = match supplier_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => (
+            "supplier_id = type::record($supplier_id)",
+            params! { "supplier_id" => s },
+        ),
+        None => ("supplier_id = NONE", params!()),
     };
+    tx_params.extend(params! {
+        "company_id" => company_id,
+        "shop_id" => shop_id,
+        "kind" => kind,
+        "invoice_number" => invoice_number.clone().filter(|s| !s.trim().is_empty()),
+        "date" => date,
+        "total" => total,
+        "vat_total" => vat_total,
+        "note" => note.clone().filter(|s| !s.trim().is_empty()),
+        "user_id" => user_id,
+    });
 
-    let statements = vec![
+    let mut statements = vec![
         format!(
-            "LET $p = (CREATE purchase SET company_id = type::record({}), shop_id = type::record({}), kind = {}, {}, invoice_number = {}, date = {}, status = 'draft', total = {}, vat_total = {}, note = {}, user_id = type::record({}), created_at = time::now() RETURN AFTER)[0].id",
-            sq(&company_id), sq(&shop_id), sq(kind), supplier_part, sq_opt(&invoice_number), sq(&date),
-            sq_f64(total), sq_f64(vat_total), sq_opt(&note), sq(&user_id)
+            "LET $p = (CREATE purchase SET company_id = type::record($company_id), shop_id = type::record($shop_id), kind = $kind, {}, invoice_number = $invoice_number, date = $date, status = 'draft', total = $total, vat_total = $vat_total, note = $note, user_id = type::record($user_id), created_at = time::now() RETURN AFTER)[0].id",
+            supplier_part
         ),
     ];
-    let mut statements = statements;
-    for l in &lines {
+    for (j, l) in lines.iter().enumerate() {
         let net = crate::models::round2(l.qty * l.price);
         let pid_part = if l.product_id.trim().is_empty() {
             "NONE".to_string()
         } else {
-            format!("type::record({})", sq(&l.product_id))
+            tx_params.push((format!("l{j}_product_id"), bind_ref(&l.product_id)));
+            format!("type::record($l{j}_product_id)")
         };
+        let unit_coeff = if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 };
         statements.push(format!(
-            "CREATE purchase_line SET purchase_id = $p, product_id = {}, product_name = {}, qty = {}, price = {}, vat_rate = {}, total = {}, unit_coeff = {}",
-            pid_part, sq(&l.name), sq_f64(l.qty), sq_f64(l.price), sq_f64(l.vat_rate), sq_f64(net),
-            sq_f64(if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 })
+            "CREATE purchase_line SET purchase_id = $p, product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, price = $l{j}_price, vat_rate = $l{j}_vat_rate, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff"
         ));
+        tx_params.push((format!("l{j}_name"), bind_ref(&l.name)));
+        tx_params.push((format!("l{j}_qty"), bind_ref(&l.qty)));
+        tx_params.push((format!("l{j}_price"), bind_ref(&l.price)));
+        tx_params.push((format!("l{j}_vat_rate"), bind_ref(&l.vat_rate)));
+        tx_params.push((format!("l{j}_total"), bind_ref(&net)));
+        tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&unit_coeff)));
     }
     statements.push("SELECT VALUE id FROM ONLY $p".to_string());
 
-    let results = transaction_multi(statements).await.map_err(ServerFnError::new)?;
+    let results = transaction_multi(statements, tx_params).await.map_err(ServerFnError::new)?;
     let id = results
         .last()
         .and_then(|r| r.first())
@@ -165,25 +188,24 @@ pub async fn create_restock_order(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query};
-    use crate::db_helpers::sq;
     use crate::models::{sofia_today, PurchaseLineInput};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "purchases.manage").await?;
-    let prod: Option<crate::models::Product> = fetch_one(&format!(
-        "SELECT * FROM ONLY type::record({}) WHERE company_id = type::record({})",
-        sq(&product_id), sq(&company_id)
-    ))
+    let prod: Option<crate::models::Product> = fetch_one(
+        "SELECT * FROM ONLY type::record($product_id) WHERE company_id = type::record($company_id)",
+        params!(product_id, company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let prod = prod.ok_or_else(|| ServerFnError::new("Продуктът не е намерен."))?;
     if !prod.track_stock || prod.is_service {
         return Err(ServerFnError::new("Продуктът не се следи за наличност."));
     }
-    let rows = query(&format!(
-        "SELECT VALUE qty FROM stock WHERE shop_id = type::record({}) AND product_id = type::record({}) LIMIT 1",
-        sq(&shop_id), sq(&product_id)
-    ))
+    let rows = query(
+        "SELECT VALUE qty FROM stock WHERE shop_id = type::record($shop_id) AND product_id = type::record($product_id) LIMIT 1",
+        params!(shop_id, product_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let cur = rows.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -201,7 +223,7 @@ pub async fn create_restock_order(
         unit_coeff: 1.0,
     };
     save_purchase(
-        user_id,
+        __sess_token.clone(),
         company_id,
         shop_id,
         None,
@@ -220,57 +242,71 @@ pub async fn receive_purchase(user_id: String, company_id: String, id: String) -
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "purchase.receive", "purchase", &id, "").await;
     use crate::db::{fetch_all, fetch_one, query, transaction};
-    use crate::db_helpers::{sq, sq_f64};
+    use crate::db_helpers::bind_ref;
     use crate::models::record_key;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "purchases.manage").await?;
 
-    let purchase: Purchase = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
+    let purchase: Purchase = fetch_one(
+        "SELECT * FROM ONLY type::record($id)",
+        params!(id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
     if purchase.status != "draft" {
         return Err(ServerFnError::new("Доставката вече е приета."));
     }
 
-    let lines: Vec<PurchaseLine> = fetch_all(&format!(
-        "SELECT * FROM purchase_line WHERE purchase_id = type::record({})",
-        sq(&id)
-    ))
+    let lines: Vec<PurchaseLine> = fetch_all(
+        "SELECT * FROM purchase_line WHERE purchase_id = type::record($id)",
+        params!(id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
     let shop_key = record_key(&purchase.shop_id);
     let is_return = purchase.kind == "return";
+    let mut tx_params = params! {
+        "id" => id,
+        "company_id" => company_id,
+        "shop_id" => purchase.shop_id,
+        "user_id" => user_id,
+    };
+    let ref_expr = "type::record($id)".to_string();
     let mut statements = vec![];
-    for line in &lines {
+    for (k, line) in lines.iter().enumerate() {
         let pid = match line.product_id.as_deref().filter(|p| !p.is_empty()) {
             Some(p) => p,
             None => continue,
         };
-        let prod = query(&format!("SELECT track_stock, is_service FROM ONLY type::record({})", sq(pid)))
-            .await
-            .map_err(ServerFnError::new)?;
+        let prod = query(
+            "SELECT track_stock, is_service FROM ONLY type::record($pid)",
+            params! { "pid" => pid },
+        )
+        .await
+        .map_err(ServerFnError::new)?;
         let tracked = prod.first().and_then(|v| v.get("track_stock")).and_then(|v| v.as_bool()).unwrap_or(false)
             && !prod.first().and_then(|v| v.get("is_service")).and_then(|v| v.as_bool()).unwrap_or(false);
         if !tracked {
             continue;
         }
-        let stock_key = format!("{}_{}", shop_key, record_key(pid));
+        let stock_id = format!("stock:{}_{}", shop_key, record_key(pid));
         // Доставките може да са в опаковка: наличността е в основни единици.
         let coeff = if line.unit_coeff > 0.0 { line.unit_coeff } else { 1.0 };
         let base_qty = crate::models::round2(line.qty * coeff);
         // Връщане към доставчик: наличността се изтегля (отрицателно движение).
         let sign = if is_return { -1.0 } else { 1.0 };
         statements.push(format!(
-            "UPSERT stock:{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) + {}",
-            stock_key, sq(&purchase.shop_id), sq(pid), sq_f64(sign * base_qty)
+            "UPSERT type::record($r{k}_stock_id) SET shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), qty = (qty ?? 0) + $r{k}_qty"
         ));
+        tx_params.push((format!("r{k}_stock_id"), bind_ref(&stock_id)));
+        tx_params.push((format!("r{k}_pid"), bind_ref(&pid.to_string())));
+        tx_params.push((format!("r{k}_qty"), bind_ref(&(sign * base_qty))));
         if is_return {
             // Консумираме от партидите (fifo/lifo/fefo); остатъкът без партида — като движение без batch_id.
-            let ref_expr = format!("type::record({})", sq(&id));
-            let (bstmts, allocated) = crate::pages::stock::batch_consume_statements(
+            let (bstmts, allocated, bparams) = crate::pages::stock::batch_consume_statements(
                 user_id.clone(),
                 company_id.clone(),
                 purchase.shop_id.clone(),
@@ -278,37 +314,38 @@ pub async fn receive_purchase(user_id: String, company_id: String, id: String) -
                 base_qty,
                 "return".to_string(),
                 ref_expr.clone(),
+                &format!("r{k}_consume"),
             )
             .await
             .map_err(ServerFnError::new)?;
             statements.extend(bstmts);
+            tx_params.extend(bparams);
             let rem = crate::models::round2(base_qty - allocated);
             if rem > 0.0001 {
+                tx_params.push((format!("r{k}_rem"), bind_ref(&rem)));
                 statements.push(format!(
-                    "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = -{}, kind = 'return', ref_id = {}, user_id = type::record({}), created_at = time::now()",
-                    sq(&company_id), sq(&purchase.shop_id), sq(pid), sq_f64(rem), ref_expr, sq(&user_id)
+                    "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), qty = -$r{k}_rem, kind = 'return', ref_id = {ref_expr}, user_id = type::record($user_id), created_at = time::now()"
                 ));
             }
         } else {
             // Доставната цена за основна единица (нетно) — за партидата и себестойността.
             let unit_cost = crate::models::round2(line.price / coeff);
+            tx_params.push((format!("r{k}_base_qty"), bind_ref(&base_qty)));
+            tx_params.push((format!("r{k}_unit_cost"), bind_ref(&unit_cost)));
             // Всяка приета редица създава партида (batch).
             statements.push(format!(
-                "LET $b = (CREATE batch SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), purchase_id = type::record({}), qty = {}, purchase_price = {}, kind = 'purchase', created_at = time::now() RETURN AFTER)[0].id",
-                sq(&company_id), sq(&purchase.shop_id), sq(pid), sq(&id), sq_f64(base_qty), sq_f64(unit_cost)
+                "LET $b = (CREATE batch SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), purchase_id = type::record($id), qty = $r{k}_base_qty, purchase_price = $r{k}_unit_cost, kind = 'purchase', created_at = time::now() RETURN AFTER)[0].id"
             ));
             statements.push(format!(
-                "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, kind = 'purchase', ref_id = type::record({}), batch_id = $b, user_id = type::record({}), created_at = time::now()",
-                sq(&company_id), sq(&purchase.shop_id), sq(pid), sq_f64(base_qty), sq(&id), sq(&user_id)
+                "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), qty = $r{k}_base_qty, kind = 'purchase', ref_id = type::record($id), batch_id = $b, user_id = type::record($user_id), created_at = time::now()"
             ));
         }
     }
-    statements.push(format!(
-        "UPDATE type::record({}) SET status = 'received', received_at = time::now()",
-        sq(&id)
-    ));
+    statements.push(
+        "UPDATE type::record($id) SET status = 'received', received_at = time::now()".to_string(),
+    );
 
-    transaction(statements).await.map_err(ServerFnError::new)?;
+    transaction(statements, tx_params).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -327,8 +364,8 @@ pub async fn update_purchase(
 ) -> Result<(), ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
-    use crate::db::{fetch_one, query, transaction_multi};
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
+    use crate::db::{fetch_one, transaction_multi};
+    use crate::db_helpers::bind_ref;
     use crate::models::Purchase;
     use crate::server::guard::require_permission;
 
@@ -339,10 +376,13 @@ pub async fn update_purchase(
     if date.len() != 10 {
         return Err(ServerFnError::new("Невалидна дата (ГГГГ-ММ-ДД)."));
     }
-    let purchase: Purchase = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
+    let purchase: Purchase = fetch_one(
+        "SELECT * FROM ONLY type::record($id)",
+        params!(id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
     if purchase.status != "draft" {
         return Err(ServerFnError::new("Редакция е само на чернова."));
     }
@@ -363,33 +403,50 @@ pub async fn update_purchase(
     let kind = if is_return { "return" } else { "purchase" };
     let (total, vat_total) = if is_return { (-total, -vat_total) } else { (total, vat_total) };
 
-    let supplier_part = match supplier_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(s) => format!("supplier_id = type::record({})", sq(s)),
-        None => "supplier_id = NONE".to_string(),
+    let (supplier_part, mut tx_params) = match supplier_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(s) => (
+            "supplier_id = type::record($supplier_id)",
+            params! { "supplier_id" => s },
+        ),
+        None => ("supplier_id = NONE", params!()),
     };
+    tx_params.extend(params! {
+        "id" => id,
+        "kind" => kind,
+        "invoice_number" => invoice_number.clone().filter(|s| !s.trim().is_empty()),
+        "date" => date,
+        "note" => note.clone().filter(|s| !s.trim().is_empty()),
+        "total" => total,
+        "vat_total" => vat_total,
+    });
 
     let mut statements = vec![
-        format!("DELETE purchase_line WHERE purchase_id = type::record({})", sq(&id)),
+        "DELETE purchase_line WHERE purchase_id = type::record($id)".to_string(),
         format!(
-            "UPDATE type::record({}) SET kind = {}, {}, invoice_number = {}, date = {}, note = {}, total = {}, vat_total = {}",
-            sq(&id), sq(kind), supplier_part, sq_opt(&invoice_number), sq(&date), sq_opt(&note),
-            sq_f64(total), sq_f64(vat_total)
+            "UPDATE type::record($id) SET kind = $kind, {}, invoice_number = $invoice_number, date = $date, note = $note, total = $total, vat_total = $vat_total",
+            supplier_part
         ),
     ];
-    for l in &lines {
+    for (j, l) in lines.iter().enumerate() {
         let net = crate::models::round2(l.qty * l.price);
         let pid_part = if l.product_id.trim().is_empty() {
             "NONE".to_string()
         } else {
-            format!("type::record({})", sq(&l.product_id))
+            tx_params.push((format!("l{j}_product_id"), bind_ref(&l.product_id)));
+            format!("type::record($l{j}_product_id)")
         };
+        let unit_coeff = if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 };
         statements.push(format!(
-            "CREATE purchase_line SET purchase_id = type::record({}), product_id = {}, product_name = {}, qty = {}, price = {}, vat_rate = {}, total = {}, unit_coeff = {}",
-            sq(&id), pid_part, sq(&l.name), sq_f64(l.qty), sq_f64(l.price), sq_f64(l.vat_rate), sq_f64(net),
-            sq_f64(if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 })
+            "CREATE purchase_line SET purchase_id = type::record($id), product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, price = $l{j}_price, vat_rate = $l{j}_vat_rate, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff"
         ));
+        tx_params.push((format!("l{j}_name"), bind_ref(&l.name)));
+        tx_params.push((format!("l{j}_qty"), bind_ref(&l.qty)));
+        tx_params.push((format!("l{j}_price"), bind_ref(&l.price)));
+        tx_params.push((format!("l{j}_vat_rate"), bind_ref(&l.vat_rate)));
+        tx_params.push((format!("l{j}_total"), bind_ref(&net)));
+        tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&unit_coeff)));
     }
-    transaction_multi(statements).await.map_err(ServerFnError::new)?;
+    transaction_multi(statements, tx_params).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -813,25 +870,27 @@ pub async fn create_return_from_purchase(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
-    use crate::db_helpers::sq;
     use crate::models::{Purchase, PurchaseLine, PurchaseLineInput};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "purchases.manage").await?;
-    let p: Purchase = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
+    let p: Purchase = fetch_one(
+        "SELECT * FROM ONLY type::record($id)",
+        params!(id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
     if p.status != "received" {
         return Err(ServerFnError::new("Само приета доставка може да се връща."));
     }
     if p.kind == "return" {
         return Err(ServerFnError::new("Това вече е връщане."));
     }
-    let lines: Vec<PurchaseLine> = fetch_all(&format!(
-        "SELECT * FROM purchase_line WHERE purchase_id = type::record({})",
-        sq(&id)
-    ))
+    let lines: Vec<PurchaseLine> = fetch_all(
+        "SELECT * FROM purchase_line WHERE purchase_id = type::record($id)",
+        params!(id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let ls: Vec<PurchaseLineInput> = lines
@@ -850,7 +909,7 @@ pub async fn create_return_from_purchase(
         .map(|n| format!("Връщане по фактура №{n}"))
         .or_else(|| Some("Връщане към доставчик".to_string()));
     save_purchase(
-        user_id,
+        __sess_token.clone(),
         company_id,
         p.shop_id.clone(),
         p.supplier_id.clone(),

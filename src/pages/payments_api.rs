@@ -1,15 +1,15 @@
 use crate::models::{CustomerAdvance, Sale};
+use crate::params;
 use dioxus::prelude::*;
 
 #[cfg(feature = "server")]
 async fn open_shift_id(shop_id: &str) -> Result<Option<String>, ServerFnError> {
     use crate::db::query;
-    use crate::db_helpers::sq;
 
-    let rows = query(&format!(
-        "SELECT id, opened_at FROM shift WHERE shop_id = type::record({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
-        sq(shop_id)
-    ))
+    let rows = query(
+        "SELECT id, opened_at FROM shift WHERE shop_id = type::record($shop_id) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+        params! { "shop_id" => shop_id },
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(rows
@@ -34,7 +34,7 @@ pub async fn record_group_payment(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "payment.create", "payment", "", "").await;
     use crate::db::{fetch_all, transaction_multi};
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
+    use crate::db_helpers::bind_ref;
     use crate::models::{round2, PAYMENT_METHODS};
     use crate::server::guard::require_permission;
 
@@ -52,12 +52,10 @@ pub async fn record_group_payment(
     ids.sort();
     ids.dedup();
 
-    let list: Vec<String> = ids.iter().map(|s| format!("type::record({})", sq(s))).collect();
-    let sales: Vec<Sale> = fetch_all(&format!(
-        "SELECT * FROM sale WHERE company_id = type::record({}) AND id IN [{}] ORDER BY created_at ASC",
-        sq(&company_id),
-        list.join(", ")
-    ))
+    let sales: Vec<Sale> = fetch_all(
+        "SELECT * FROM sale WHERE company_id = type::record($company_id) AND id IN $sale_ids.map(|$x| type::record($x)) ORDER BY created_at ASC",
+        params! { "company_id" => company_id, "sale_ids" => ids.clone() },
+    )
     .await
     .map_err(ServerFnError::new)?;
     if sales.len() != ids.len() {
@@ -87,8 +85,17 @@ pub async fn record_group_payment(
     let mut remaining = round2(amount);
     let mut cash_portion = 0.0f64;
     let mut allocated = 0u32;
+    let (cust_sql, mut tx_params) = match first_customer.as_deref().filter(|c| !c.is_empty()) {
+        Some(c) => ("type::record($customer_id)", params! { "customer_id" => c }),
+        None => ("NONE", params!()),
+    };
+    tx_params.extend(params! {
+        "method" => method,
+        "note" => note.clone().filter(|s| !s.trim().is_empty()),
+        "user_id" => user_id,
+    });
     let mut statements: Vec<String> = Vec::new();
-    for sale in &sales {
+    for (i, sale) in sales.iter().enumerate() {
         if remaining <= 0.0001 {
             break;
         }
@@ -101,22 +108,15 @@ pub async fn record_group_payment(
         let status = if new_paid >= sale.total - 0.001 { "paid" } else { "partial" };
         let sid = sale.id.clone().unwrap_or_default();
         statements.push(format!(
-            "CREATE payment SET sale_id = type::record({}), customer_id = {}, method = {}, amount = {}, note = {}, created_at = time::now()",
-            sq(&sid),
-            match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
-                Some(c) => format!("type::record({})", sq(c)),
-                None => "NONE".to_string(),
-            },
-            sq(&method),
-            sq_f64(alloc),
-            sq_opt(&note)
+            "CREATE payment SET sale_id = type::record($g{i}_sale_id), customer_id = {cust_sql}, method = $method, amount = $g{i}_amount, note = $note, created_at = time::now()"
         ));
         statements.push(format!(
-            "UPDATE type::record({}) SET paid_total = {}, payment_status = {}",
-            sq(&sid),
-            sq_f64(new_paid),
-            sq(status)
+            "UPDATE type::record($g{i}_sale_id) SET paid_total = $g{i}_new_paid, payment_status = $g{i}_status"
         ));
+        tx_params.push((format!("g{i}_sale_id"), bind_ref(&sid)));
+        tx_params.push((format!("g{i}_amount"), bind_ref(&alloc)));
+        tx_params.push((format!("g{i}_new_paid"), bind_ref(&new_paid)));
+        tx_params.push((format!("g{i}_status"), bind_ref(&status)));
         if method == "cash" && open_shift.as_deref() != sale.shift_id.as_deref() {
             cash_portion += alloc;
         }
@@ -126,17 +126,15 @@ pub async fn record_group_payment(
 
     if method == "cash" && cash_portion > 0.0 {
         if let Some(shift) = &open_shift {
-            statements.push(format!(
-                "CREATE cash_move SET shift_id = type::record({}), kind = 'in', amount = {}, reason = {}, user_id = type::record({}), created_at = time::now()",
-                sq(shift),
-                sq_f64(round2(cash_portion)),
-                sq("Групово плащане по документи"),
-                sq(&user_id)
-            ));
+            tx_params.push(("shift_id".to_string(), bind_ref(shift)));
+            tx_params.push(("cash_portion".to_string(), bind_ref(&round2(cash_portion))));
+            statements.push(
+                "CREATE cash_move SET shift_id = type::record($shift_id), kind = 'in', amount = $cash_portion, reason = 'Групово плащане по документи', user_id = type::record($user_id), created_at = time::now()".to_string(),
+            );
         }
     }
 
-    transaction_multi(statements).await.map_err(ServerFnError::new)?;
+    transaction_multi(statements, tx_params).await.map_err(ServerFnError::new)?;
     Ok(allocated)
 }
 
@@ -155,7 +153,7 @@ pub async fn record_advance(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "payment.advance", "payment", "", "").await;
     use crate::db::{query, transaction_multi};
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
+    use crate::db_helpers::bind_ref;
     use crate::models::PAYMENT_METHODS;
     use crate::server::guard::require_permission;
 
@@ -166,11 +164,10 @@ pub async fn record_advance(
     if !amount.is_finite() || amount <= 0.0 {
         return Err(ServerFnError::new("Невалидна сума."));
     }
-    let rows = query(&format!(
-        "SELECT name FROM customer WHERE company_id = type::record({}) AND id = type::record({})",
-        sq(&company_id),
-        sq(&customer_id)
-    ))
+    let rows = query(
+        "SELECT name FROM customer WHERE company_id = type::record($company_id) AND id = type::record($customer_id)",
+        params!(company_id, customer_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let customer_name = rows
@@ -180,23 +177,27 @@ pub async fn record_advance(
         .ok_or_else(|| ServerFnError::new("Клиентът не е намерен."))?
         .to_string();
 
-    let mut statements = vec![format!(
-        "CREATE customer_advance SET company_id = type::record({}), customer_id = type::record({}), method = {}, amount = {}, remaining = {}, note = {}, user_id = type::record({}), created_at = time::now()",
-        sq(&company_id), sq(&customer_id), sq(&method), sq_f64(amount), sq_f64(amount),
-        sq_opt(&note), sq(&user_id)
-    )];
+    let mut tx_params = params! {
+        "company_id" => company_id,
+        "customer_id" => customer_id,
+        "method" => method,
+        "amount" => amount,
+        "note" => note.clone().filter(|s| !s.trim().is_empty()),
+        "user_id" => user_id,
+    };
+    let mut statements = vec![
+        "CREATE customer_advance SET company_id = type::record($company_id), customer_id = type::record($customer_id), method = $method, amount = $amount, remaining = $amount, note = $note, user_id = type::record($user_id), created_at = time::now()".to_string(),
+    ];
     if method == "cash" {
         if let Some(shift) = open_shift_id(&shop_id).await? {
-            statements.push(format!(
-                "CREATE cash_move SET shift_id = type::record({}), kind = 'in', amount = {}, reason = {}, user_id = type::record({}), created_at = time::now()",
-                sq(&shift),
-                sq_f64(amount),
-                sq(&format!("Аванс: {}", customer_name)),
-                sq(&user_id)
-            ));
+            tx_params.push(("shift_id".to_string(), bind_ref(&shift)));
+            tx_params.push(("advance_reason".to_string(), bind_ref(&format!("Аванс: {}", customer_name))));
+            statements.push(
+                "CREATE cash_move SET shift_id = type::record($shift_id), kind = 'in', amount = $amount, reason = $advance_reason, user_id = type::record($user_id), created_at = time::now()".to_string(),
+            );
         }
     }
-    transaction_multi(statements).await.map_err(ServerFnError::new)?;
+    transaction_multi(statements, tx_params).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -209,19 +210,24 @@ pub async fn fetch_advances(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    let cond = match customer_id.as_deref().filter(|c| !c.is_empty()) {
-        Some(c) => format!(" AND customer_id = type::record({})", sq(c)),
-        None => String::new(),
+    let (cond, mut binds) = match customer_id.as_deref().filter(|c| !c.is_empty()) {
+        Some(c) => (
+            " AND customer_id = type::record($customer_id)",
+            params! { "customer_id" => c },
+        ),
+        None => ("", params!()),
     };
-    fetch_all(&format!(
-        "SELECT *, customer_id.name AS customer_name FROM customer_advance WHERE company_id = type::record({}) AND remaining > 0{} ORDER BY created_at ASC",
-        sq(&company_id),
-        cond
-    ))
+    binds.extend(params!(company_id));
+    fetch_all(
+        &format!(
+            "SELECT *, customer_id.name AS customer_name FROM customer_advance WHERE company_id = type::record($company_id) AND remaining > 0{} ORDER BY created_at ASC",
+            cond
+        ),
+        binds,
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -237,16 +243,15 @@ pub async fn apply_advance(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, transaction_multi};
-    use crate::db_helpers::{sq, sq_f64};
     use crate::models::round2;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "payments.manage").await?;
 
-    let advance: CustomerAdvance = fetch_one(&format!(
-        "SELECT * FROM ONLY type::record({})",
-        sq(&advance_id)
-    ))
+    let advance: CustomerAdvance = fetch_one(
+        "SELECT * FROM ONLY type::record($advance_id)",
+        params!(advance_id),
+    )
     .await
     .map_err(ServerFnError::new)?
     .ok_or_else(|| ServerFnError::new("Авансът не е намерен."))?;
@@ -256,10 +261,13 @@ pub async fn apply_advance(
     if advance.remaining <= 0.0 {
         return Err(ServerFnError::new("Авансът е изчерпан."));
     }
-    let sale: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
+    let sale: Sale = fetch_one(
+        "SELECT * FROM ONLY type::record($sale_id)",
+        params!(sale_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
     if sale.company_id != company_id {
         return Err(ServerFnError::new("Документът е от друга фирма."));
     }
@@ -277,30 +285,26 @@ pub async fn apply_advance(
     let new_paid = round2(sale.paid_total + apply);
     let status = if new_paid >= sale.total - 0.001 { "paid" } else { "partial" };
 
+    let (cust_sql, mut tx_params) = match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
+        Some(c) => ("type::record($customer_id)", params! { "customer_id" => c }),
+        None => ("NONE", params!()),
+    };
+    tx_params.extend(params! {
+        "sale_id" => sale_id,
+        "method" => advance.method,
+        "amount" => apply,
+        "new_paid" => new_paid,
+        "status" => status,
+        "advance_id" => advance_id,
+        "advance_remaining" => round2(advance.remaining - apply),
+    });
     let statements = vec![
         format!(
-            "CREATE payment SET sale_id = type::record({}), customer_id = {}, method = {}, amount = {}, note = {}, created_at = time::now()",
-            sq(&sale_id),
-            match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
-                Some(c) => format!("type::record({})", sq(c)),
-                None => "NONE".to_string(),
-            },
-            sq(&advance.method),
-            sq_f64(apply),
-            sq("Аванс")
+            "CREATE payment SET sale_id = type::record($sale_id), customer_id = {cust_sql}, method = $method, amount = $amount, note = 'Аванс', created_at = time::now()"
         ),
-        format!(
-            "UPDATE type::record({}) SET paid_total = {}, payment_status = {}",
-            sq(&sale_id),
-            sq_f64(new_paid),
-            sq(status)
-        ),
-        format!(
-            "UPDATE type::record({}) SET remaining = {}",
-            sq(&advance_id),
-            sq_f64(round2(advance.remaining - apply))
-        ),
+        "UPDATE type::record($sale_id) SET paid_total = $new_paid, payment_status = $status".to_string(),
+        "UPDATE type::record($advance_id) SET remaining = $advance_remaining".to_string(),
     ];
-    transaction_multi(statements).await.map_err(ServerFnError::new)?;
+    transaction_multi(statements, tx_params).await.map_err(ServerFnError::new)?;
     Ok(apply)
 }

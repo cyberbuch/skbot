@@ -1,6 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, LoadingSpinner};
 use crate::models::KitchenOrder;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -8,14 +9,13 @@ async fn fetch_kitchen(user_id: String, company_id: String, shop_id: String) -> 
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM kitchen_order WHERE shop_id = type::record({}) AND status != 'served' ORDER BY created_at ASC",
-        sq(&shop_id)
-    ))
+    fetch_all(
+        "SELECT * FROM kitchen_order WHERE shop_id = type::record($shop_id) AND status != 'served' ORDER BY created_at ASC",
+        params!(shop_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -25,16 +25,18 @@ async fn set_kot_status(user_id: String, company_id: String, id: String, status:
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "restaurant.manage").await?;
     if !["new", "preparing", "ready", "served"].contains(&status.as_str()) {
         return Err(ServerFnError::new("Невалиден статус."));
     }
-    query(&format!("UPDATE type::record({}) SET status = {}", sq(&id), sq(&status)))
-        .await
-        .map_err(ServerFnError::new)?;
+    query(
+        "UPDATE type::record($id) SET status = $status",
+        params!(id, status),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     Ok(())
 }
 

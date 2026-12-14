@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID, CURRENT_USER};
 use crate::components::common::{Alert, Button, Card, Modal};
 use crate::components::forms::{SelectInput, TextInput};
 use crate::models::{Membership, Role, User};
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -12,7 +13,7 @@ async fn fetch_users(user_id: String) -> Result<Vec<User>, ServerFnError> {
     use crate::server::guard::require_super_admin;
 
     require_super_admin(&user_id).await?;
-    fetch_all("SELECT * FROM user ORDER BY name ASC")
+    fetch_all("SELECT * FROM user ORDER BY name ASC", params!())
         .await
         .map_err(ServerFnError::new)
 }
@@ -29,7 +30,6 @@ async fn create_user(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, "", "user.create", "user", "", "").await;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_super_admin;
 
     require_super_admin(&user_id).await?;
@@ -39,19 +39,27 @@ async fn create_user(
         ));
     }
 
-    let existing = query(&format!("SELECT id FROM user WHERE email = {}", sq(&email)))
-        .await
-        .map_err(ServerFnError::new)?;
+    let existing = query(
+        "SELECT id FROM user WHERE email = $email",
+        params!(email),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     if !existing.is_empty() {
         return Err(ServerFnError::new("Вече има потребител с този имейл."));
     }
 
     let hash = bcrypt::hash(&password, 12)
         .map_err(|e| ServerFnError::new(format!("Hash error: {}", e)))?;
-    query(&format!(
-        "CREATE user SET email = {}, name = {}, password_hash = {}, is_active = true, is_super_admin = {}",
-        sq(&email), sq(&name), sq(&hash), is_super_admin
-    ))
+    query(
+        "CREATE user SET email = $email, name = $name, password_hash = $password_hash, is_active = true, is_super_admin = $is_super_admin",
+        params! {
+            "email" => email,
+            "name" => name,
+            "password_hash" => hash,
+            "is_super_admin" => is_super_admin,
+        },
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())
@@ -63,13 +71,15 @@ async fn toggle_user_active(user_id: String, id: String, active: bool) -> Result
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, "", "user.toggle", "user", &id, &format!("active={}", active)).await;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_super_admin;
 
     require_super_admin(&user_id).await?;
-    query(&format!("UPDATE type::record({}) SET is_active = {}", sq(&id), active))
-        .await
-        .map_err(ServerFnError::new)?;
+    query(
+        "UPDATE type::record($id) SET is_active = $active",
+        params!(id, active),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -78,14 +88,13 @@ async fn fetch_memberships(user_id: String, company_id: String) -> Result<Vec<Me
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT id, user_id, company_id, role_id, user_id.name AS user_name, user_id.email AS user_email, role_id.name AS role_name FROM user_company_role WHERE company_id = type::record({}) ORDER BY user_name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT id, user_id, company_id, role_id, user_id.name AS user_name, user_id.email AS user_email, role_id.name AS role_name FROM user_company_role WHERE company_id = type::record($company_id) ORDER BY user_name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -101,12 +110,11 @@ async fn add_membership(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "membership.add", "user_company_role", "", "").await;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "users.manage").await?;
 
-    let rows = query(&format!("SELECT id FROM user WHERE email = {}", sq(&email)))
+    let rows = query("SELECT id FROM user WHERE email = $email", params!(email))
         .await
         .map_err(ServerFnError::new)?;
     let target_id = rows
@@ -116,25 +124,28 @@ async fn add_membership(
         .ok_or_else(|| ServerFnError::new("Няма потребител с този имейл."))?
         .to_string();
 
-    let existing = query(&format!(
-        "SELECT id FROM user_company_role WHERE user_id = type::record({}) AND company_id = type::record({})",
-        sq(&target_id), sq(&company_id)
-    ))
+    let existing = query(
+        "SELECT id FROM user_company_role WHERE user_id = type::record($target_id) AND company_id = type::record($company_id)",
+        params!(target_id, company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if !existing.is_empty() {
         return Err(ServerFnError::new("Потребителят вече е член на фирмата."));
     }
 
-    let role_part = if role_id.is_empty() {
-        "role_id = NONE".to_string()
+    let role_expr = if role_id.is_empty() {
+        "role_id = NONE"
     } else {
-        format!("role_id = type::record({})", sq(&role_id))
+        "role_id = type::record($role_id)"
     };
-    query(&format!(
-        "CREATE user_company_role SET user_id = type::record({}), company_id = type::record({}), {}",
-        sq(&target_id), sq(&company_id), role_part
-    ))
+    query(
+        &format!(
+            "CREATE user_company_role SET user_id = type::record($target_id), company_id = type::record($company_id), {}",
+            role_expr
+        ),
+        params!(target_id, company_id, role_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())
@@ -150,18 +161,20 @@ async fn set_membership_role(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "users.manage").await?;
-    let role_part = if role_id.is_empty() {
-        "role_id = NONE".to_string()
+    let role_expr = if role_id.is_empty() {
+        "role_id = NONE"
     } else {
-        format!("role_id = type::record({})", sq(&role_id))
+        "role_id = type::record($role_id)"
     };
-    query(&format!("UPDATE type::record({}) SET {}", sq(&membership_id), role_part))
-        .await
-        .map_err(ServerFnError::new)?;
+    query(
+        &format!("UPDATE type::record($membership_id) SET {}", role_expr),
+        params!(membership_id, role_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -171,11 +184,10 @@ async fn remove_membership(user_id: String, company_id: String, membership_id: S
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "membership.remove", "user_company_role", "", "").await;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "users.manage").await?;
-    query(&format!("DELETE type::record({})", sq(&membership_id)))
+    query("DELETE type::record($membership_id)", params!(membership_id))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())
@@ -186,14 +198,13 @@ async fn fetch_roles_min(user_id: String, company_id: String) -> Result<Vec<Role
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM role WHERE company_id = type::record({}) ORDER BY name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT * FROM role WHERE company_id = type::record($company_id) ORDER BY name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }

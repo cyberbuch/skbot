@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::{CheckboxInput, TextInput};
 use crate::models::BankAccount;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -12,14 +13,13 @@ pub async fn fetch_bank_accounts(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM bank_account WHERE company_id = type::record({}) ORDER BY is_default DESC, name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT * FROM bank_account WHERE company_id = type::record($company_id) ORDER BY is_default DESC, name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -39,7 +39,6 @@ pub async fn save_bank_account(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "banking.manage").await?;
@@ -53,23 +52,41 @@ pub async fn save_bank_account(
         }
     }
     if is_default {
-        query(&format!(
-            "UPDATE bank_account SET is_default = false WHERE company_id = type::record({})",
-            sq(&company_id)
-        ))
+        query(
+            "UPDATE bank_account SET is_default = false WHERE company_id = type::record($company_id)",
+            params!(company_id),
+        )
         .await
         .map_err(ServerFnError::new)?;
     }
-    let fields = format!(
-        "company_id = type::record({}), name = {}, bank = {}, iban = {}, bic = {}, currency = {}, is_default = {}, is_active = true",
-        sq(&company_id), sq(&name), sq_opt(&bank), sq_opt(&iban), sq_opt(&bic),
-        sq_opt(&currency), is_default
-    );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE bank_account SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            "UPDATE type::record($id) SET company_id = type::record($company_id), name = $name, bank = $bank, iban = $iban, bic = $bic, currency = $currency, is_default = $is_default, is_active = true",
+            params! {
+                "id" => id,
+                "company_id" => company_id,
+                "name" => name,
+                "bank" => bank.clone().filter(|s| !s.trim().is_empty()),
+                "iban" => iban.clone().filter(|s| !s.trim().is_empty()),
+                "bic" => bic.clone().filter(|s| !s.trim().is_empty()),
+                "currency" => currency.clone().filter(|s| !s.trim().is_empty()),
+                "is_default" => is_default,
+            },
+        ),
+        None => (
+            "CREATE bank_account SET company_id = type::record($company_id), name = $name, bank = $bank, iban = $iban, bic = $bic, currency = $currency, is_default = $is_default, is_active = true",
+            params! {
+                "company_id" => company_id,
+                "name" => name,
+                "bank" => bank.clone().filter(|s| !s.trim().is_empty()),
+                "iban" => iban.clone().filter(|s| !s.trim().is_empty()),
+                "bic" => bic.clone().filter(|s| !s.trim().is_empty()),
+                "currency" => currency.clone().filter(|s| !s.trim().is_empty()),
+                "is_default" => is_default,
+            },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -82,11 +99,10 @@ pub async fn delete_bank_account(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "banking.manage").await?;
-    query(&format!("DELETE type::record({})", sq(&id)))
+    query("DELETE type::record($id)", params!(id))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

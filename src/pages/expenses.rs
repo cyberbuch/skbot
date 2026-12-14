@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::Expense;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,14 +10,13 @@ async fn fetch_expenses(user_id: String, company_id: String) -> Result<Vec<Expen
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM expense WHERE company_id = type::record({}) ORDER BY date DESC LIMIT 200",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT * FROM expense WHERE company_id = type::record($company_id) ORDER BY date DESC LIMIT 200",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -35,7 +35,6 @@ async fn save_expense(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "expenses.manage").await?;
@@ -49,19 +48,43 @@ async fn save_expense(
         return Err(ServerFnError::new("Невалидна дата (ГГГГ-ММ-ДД)."));
     }
 
-    let shop_part = match shop_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(s) => format!("shop_id = type::record({})", sq(s)),
-        None => "shop_id = NONE".to_string(),
+    let shop_id = shop_id.filter(|s| !s.is_empty());
+    let shop_part = match shop_id {
+        Some(_) => "shop_id = type::record($shop_id)",
+        None => "shop_id = NONE",
     };
     let fields = format!(
-        "company_id = type::record({}), {}, category = {}, amount = {}, date = {}, note = {}, user_id = type::record({})",
-        sq(&company_id), shop_part, sq(&category), sq_f64(amount), sq(&date), sq_opt(&note), sq(&user_id)
+        "company_id = type::record($company_id), {}, category = $category, amount = $amount, date = $date, note = $note, user_id = type::record($user_id)",
+        shop_part
     );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE expense SET {}, created_at = time::now()", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            format!("UPDATE type::record($id) SET {}", fields),
+            params! {
+                "id" => id,
+                "company_id" => company_id,
+                "shop_id" => shop_id,
+                "category" => category,
+                "amount" => amount,
+                "date" => date,
+                "note" => note.clone().filter(|s| !s.trim().is_empty()),
+                "user_id" => user_id,
+            },
+        ),
+        None => (
+            format!("CREATE expense SET {}, created_at = time::now()", fields),
+            params! {
+                "company_id" => company_id,
+                "shop_id" => shop_id,
+                "category" => category,
+                "amount" => amount,
+                "date" => date,
+                "note" => note.clone().filter(|s| !s.trim().is_empty()),
+                "user_id" => user_id,
+            },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(&sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -70,11 +93,10 @@ async fn delete_expense(user_id: String, company_id: String, id: String) -> Resu
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "expenses.manage").await?;
-    query(&format!("DELETE type::record({})", sq(&id)))
+    query("DELETE type::record($id)", params!(id))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

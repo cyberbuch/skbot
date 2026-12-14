@@ -17,6 +17,21 @@ mod db_helpers;
 #[cfg(feature = "server")]
 mod error;
 
+/// Строи списък с bind параметри за заявка:
+///   `params!(company_id, amount)` → `$company_id`, `$amount` от едноименните локални променливи;
+///   `params!("sale_id" => sale_id, "note" => &line.note)` → явно име на placeholder за произволен израз.
+/// Дефиниран е на crate root, за да е наличен и при wasm build (разширява се само в server функции).
+#[macro_export]
+macro_rules! params {
+    () => { ::std::vec::Vec::new() };
+    ($($name:ident),+ $(,)?) => {
+        vec![ $( (stringify!($name).to_string(), $crate::db_helpers::bind_ref(&$name)) ),+ ]
+    };
+    ($($key:literal => $value:expr),+ $(,)?) => {
+        vec![ $( ($key.to_string(), $crate::db_helpers::bind_ref(&$value)) ),+ ]
+    };
+}
+
 use pages::ai_scan::AiScan;
 use pages::audit::Audit;
 use pages::bank_accounts::BankAccounts;
@@ -136,12 +151,11 @@ async fn fetch_companies_minimal(user_id: String) -> Result<Vec<(String, String)
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
 
-    let user_rows = query(&format!(
-        "SELECT is_super_admin FROM ONLY type::record({})",
-        sq(&user_id)
-    ))
+    let user_rows = query(
+        "SELECT is_super_admin FROM ONLY type::record($user_id)",
+        params!(user_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let is_super = user_rows
@@ -151,14 +165,11 @@ async fn fetch_companies_minimal(user_id: String) -> Result<Vec<(String, String)
         .unwrap_or(false);
 
     let sql = if is_super {
-        "SELECT id, name FROM company WHERE is_active = true ORDER BY name ASC".to_string()
+        "SELECT id, name FROM company WHERE is_active = true ORDER BY name ASC"
     } else {
-        format!(
-            "SELECT id, name FROM company WHERE is_active = true AND id IN (SELECT VALUE company_id FROM user_company_role WHERE user_id = type::record({})) ORDER BY name ASC",
-            sq(&user_id)
-        )
+        "SELECT id, name FROM company WHERE is_active = true AND id IN (SELECT VALUE company_id FROM user_company_role WHERE user_id = type::record($user_id)) ORDER BY name ASC"
     };
-    let results = query(&sql).await.map_err(ServerFnError::new)?;
+    let results = query(sql, params!(user_id)).await.map_err(ServerFnError::new)?;
 
     Ok(results
         .into_iter()
@@ -244,17 +255,16 @@ async fn fetch_shops_minimal(user_id: String, company_id: String) -> Result<Vec<
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     if company_id.is_empty() {
         return Ok(vec![]);
     }
     require_member(&user_id, &company_id).await?;
-    let results = query(&format!(
-        "SELECT id, name, group_id.name AS group_name FROM shop WHERE company_id = type::record({}) AND is_active = true ORDER BY group_name ASC, name ASC",
-        sq(&company_id)
-    ))
+    let results = query(
+        "SELECT id, name, group_id.name AS group_name FROM shop WHERE company_id = type::record($company_id) AND is_active = true ORDER BY group_name ASC, name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 

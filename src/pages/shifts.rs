@@ -3,6 +3,7 @@ use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::{Shift, ShiftReport};
 use crate::pages::shops::fetch_registers;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -10,14 +11,13 @@ async fn fetch_shifts(user_id: String, company_id: String, shop_id: String) -> R
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT *, register_id.name AS register_name, opened_by.name AS opened_by_name FROM shift WHERE shop_id = type::record({}) ORDER BY opened_at DESC LIMIT 50",
-        sq(&shop_id)
-    ))
+    fetch_all(
+        "SELECT *, register_id.name AS register_name, opened_by.name AS opened_by_name FROM shift WHERE shop_id = type::record($shop_id) ORDER BY opened_at DESC LIMIT 50",
+        params!(shop_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -33,7 +33,6 @@ pub async fn open_shift(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query};
-    use crate::db_helpers::{sq, sq_f64};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "pos.sell").await?;
@@ -41,30 +40,30 @@ pub async fn open_shift(
         return Err(ServerFnError::new("Началната наличност трябва да е неотрицателно число."));
     }
 
-    let reg = query(&format!(
-        "SELECT id FROM register WHERE id = type::record({}) AND shop_id = type::record({}) AND is_active = true",
-        sq(&register_id), sq(&shop_id)
-    ))
+    let reg = query(
+        "SELECT id FROM register WHERE id = type::record($register_id) AND shop_id = type::record($shop_id) AND is_active = true",
+        params!(register_id, shop_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if reg.is_empty() {
         return Err(ServerFnError::new("Невалидна каса за този обект."));
     }
 
-    let open = query(&format!(
-        "SELECT id FROM shift WHERE register_id = type::record({}) AND status = 'open' LIMIT 1",
-        sq(&register_id)
-    ))
+    let open = query(
+        "SELECT id FROM shift WHERE register_id = type::record($register_id) AND status = 'open' LIMIT 1",
+        params!(register_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if !open.is_empty() {
         return Err(ServerFnError::new("Вече има отворена смяна за тази каса."));
     }
 
-    let shift: Shift = fetch_one(&format!(
-        "CREATE shift SET company_id = type::record({}), shop_id = type::record({}), register_id = type::record({}), opened_by = type::record({}), opened_at = time::now(), opening_cash = {}, status = 'open' RETURN AFTER",
-        sq(&company_id), sq(&shop_id), sq(&register_id), sq(&user_id), sq_f64(opening_cash)
-    ))
+    let shift: Shift = fetch_one(
+        "CREATE shift SET company_id = type::record($company_id), shop_id = type::record($shop_id), register_id = type::record($register_id), opened_by = type::record($user_id), opened_at = time::now(), opening_cash = $opening_cash, status = 'open' RETURN AFTER",
+        params!(company_id, shop_id, register_id, user_id, opening_cash),
+    )
     .await
     .map_err(ServerFnError::new)?
     .ok_or_else(|| ServerFnError::new("Неуспешно отваряне на смяна."))?;
@@ -76,15 +75,14 @@ pub async fn shift_report(user_id: String, company_id: String, shift_id: String)
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
 
-    let shift_rows = query(&format!(
-        "SELECT opening_cash FROM ONLY type::record({})",
-        sq(&shift_id)
-    ))
+    let shift_rows = query(
+        "SELECT opening_cash FROM ONLY type::record($shift_id)",
+        params!(shift_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let opening_cash = shift_rows
@@ -98,10 +96,10 @@ pub async fn shift_report(user_id: String, company_id: String, shift_id: String)
         ..Default::default()
     };
 
-    let rows = query(&format!(
-        "SELECT kind, count() AS cnt, math::sum(total) AS total, math::sum(vat_total) AS vat FROM sale WHERE shift_id = type::record({}) AND status = 'completed' GROUP BY kind",
-        sq(&shift_id)
-    ))
+    let rows = query(
+        "SELECT kind, count() AS cnt, math::sum(total) AS total, math::sum(vat_total) AS vat FROM sale WHERE shift_id = type::record($shift_id) AND status = 'completed' GROUP BY kind",
+        params!(shift_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     for row in &rows {
@@ -119,10 +117,10 @@ pub async fn shift_report(user_id: String, company_id: String, shift_id: String)
         }
     }
 
-    let rows = query(&format!(
-        "SELECT method, math::sum(amount) AS total FROM payment WHERE sale_id IN (SELECT VALUE id FROM sale WHERE shift_id = type::record({}) AND status = 'completed') GROUP BY method",
-        sq(&shift_id)
-    ))
+    let rows = query(
+        "SELECT method, math::sum(amount) AS total FROM payment WHERE sale_id IN (SELECT VALUE id FROM sale WHERE shift_id = type::record($shift_id) AND status = 'completed') GROUP BY method",
+        params!(shift_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     for row in &rows {
@@ -135,10 +133,10 @@ pub async fn shift_report(user_id: String, company_id: String, shift_id: String)
         }
     }
 
-    let rows = query(&format!(
-        "SELECT kind, math::sum(amount) AS total FROM cash_move WHERE shift_id = type::record({}) GROUP BY kind",
-        sq(&shift_id)
-    ))
+    let rows = query(
+        "SELECT kind, math::sum(amount) AS total FROM cash_move WHERE shift_id = type::record($shift_id) GROUP BY kind",
+        params!(shift_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     for row in &rows {
@@ -168,7 +166,6 @@ async fn close_shift(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "pos.sell").await?;
@@ -176,10 +173,10 @@ async fn close_shift(
         return Err(ServerFnError::new("Преброената наличност трябва да е неотрицателно число."));
     }
 
-    let rows = query(&format!(
-        "SELECT status FROM ONLY type::record({})",
-        sq(&shift_id)
-    ))
+    let rows = query(
+        "SELECT status FROM ONLY type::record($shift_id)",
+        params!(shift_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let status = rows
@@ -193,10 +190,15 @@ async fn close_shift(
 
     let report = shift_report(__sess_token.clone(), company_id.clone(), shift_id.clone()).await?;
 
-    query(&format!(
-        "UPDATE type::record({}) SET status = 'closed', closed_at = time::now(), closing_cash = {}, expected_cash = {}, note = {}",
-        sq(&shift_id), sq_f64(counted_cash), sq_f64(report.expected_cash), sq_opt(&note)
-    ))
+    query(
+        "UPDATE type::record($shift_id) SET status = 'closed', closed_at = time::now(), closing_cash = $closing_cash, expected_cash = $expected_cash, note = $note",
+        params! {
+            "shift_id" => shift_id,
+            "closing_cash" => counted_cash,
+            "expected_cash" => report.expected_cash,
+            "note" => note.clone().filter(|s| !s.trim().is_empty()),
+        },
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -215,7 +217,6 @@ async fn add_cash_move(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_f64};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "pos.sell").await?;
@@ -229,9 +230,12 @@ async fn add_cash_move(
         return Err(ServerFnError::new("Основанието е задължително."));
     }
 
-    let rows = query(&format!("SELECT status FROM ONLY type::record({})", sq(&shift_id)))
-        .await
-        .map_err(ServerFnError::new)?;
+    let rows = query(
+        "SELECT status FROM ONLY type::record($shift_id)",
+        params!(shift_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     if rows.first().and_then(|v| v.get("status")).and_then(|v| v.as_str()) != Some("open") {
         return Err(ServerFnError::new("Смяната не е отворена."));
     }
@@ -256,10 +260,10 @@ async fn add_cash_move(
             .map_err(|e| ServerFnError::new(e.to_string()))?;
     }
 
-    query(&format!(
-        "CREATE cash_move SET shift_id = type::record({}), kind = {}, amount = {}, reason = {}, user_id = type::record({}), created_at = time::now()",
-        sq(&shift_id), sq(&kind), sq_f64(amount), sq(&reason), sq(&user_id)
-    ))
+    query(
+        "CREATE cash_move SET shift_id = type::record($shift_id), kind = $kind, amount = $amount, reason = $reason, user_id = type::record($user_id), created_at = time::now()",
+        params!(shift_id, kind, amount, reason, user_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())

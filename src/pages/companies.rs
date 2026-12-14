@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER};
 use crate::components::common::{Alert, Button, Card, Modal};
 use crate::components::forms::TextInput;
 use crate::models::Company;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,12 +10,11 @@ async fn fetch_companies(user_id: String) -> Result<Vec<Company>, ServerFnError>
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, query};
-    use crate::db_helpers::sq;
 
-    let user_rows = query(&format!(
-        "SELECT is_super_admin FROM ONLY type::record({})",
-        sq(&user_id)
-    ))
+    let user_rows = query(
+        "SELECT is_super_admin FROM ONLY type::record($user_id)",
+        params!(user_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let is_super = user_rows
@@ -23,15 +23,18 @@ async fn fetch_companies(user_id: String) -> Result<Vec<Company>, ServerFnError>
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let sql = if is_super {
-        "SELECT * FROM company ORDER BY name ASC".to_string()
+    let (sql, binds) = if is_super {
+        (
+            "SELECT * FROM company ORDER BY name ASC",
+            params!(),
+        )
     } else {
-        format!(
-            "SELECT * FROM company WHERE id IN (SELECT VALUE company_id FROM user_company_role WHERE user_id = type::record({})) ORDER BY name ASC",
-            sq(&user_id)
+        (
+            "SELECT * FROM company WHERE id IN (SELECT VALUE company_id FROM user_company_role WHERE user_id = type::record($user_id)) ORDER BY name ASC",
+            params!(user_id),
         )
     };
-    fetch_all(&sql).await.map_err(ServerFnError::new)
+    fetch_all(sql, binds).await.map_err(ServerFnError::new)
 }
 
 #[server]
@@ -51,7 +54,6 @@ async fn save_company(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, "", "company.save", "company", "", "").await;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_opt};
     use crate::models::PERMISSIONS;
     use crate::server::guard::{require_permission, require_super_admin};
 
@@ -63,27 +65,45 @@ async fn save_company(
         crate::validate::validate_vat_number(vat).map_err(ServerFnError::new)?;
     }
 
-    let fields = format!(
-        "name = {}, eik = {}, vat_number = {}, address = {}, city = {}, phone = {}, email = {}, manager_name = {}, is_active = true",
-        sq(&name), sq(&eik), sq_opt(&vat_number), sq_opt(&address), sq_opt(&city),
-        sq_opt(&phone), sq_opt(&email), sq_opt(&manager_name)
-    );
-
     match id {
         Some(id) => {
             require_permission(&user_id, &id, "companies.manage").await?;
-            query(&format!("UPDATE type::record({}) SET {}", sq(&id), fields))
-                .await
-                .map_err(ServerFnError::new)?;
+            query(
+                "UPDATE type::record($id) SET name = $name, eik = $eik, vat_number = $vat_number, address = $address, city = $city, phone = $phone, email = $email, manager_name = $manager_name, is_active = true",
+                params! {
+                    "id" => id,
+                    "name" => name,
+                    "eik" => eik,
+                    "vat_number" => vat_number.clone().filter(|s| !s.trim().is_empty()),
+                    "address" => address.clone().filter(|s| !s.trim().is_empty()),
+                    "city" => city.clone().filter(|s| !s.trim().is_empty()),
+                    "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+                    "email" => email.clone().filter(|s| !s.trim().is_empty()),
+                    "manager_name" => manager_name.clone().filter(|s| !s.trim().is_empty()),
+                },
+            )
+            .await
+            .map_err(ServerFnError::new)?;
         }
         None => {
             require_super_admin(&user_id).await?;
             // New tenant: create the company, a full-permission manager role,
             // and the creator's membership.
-            let perms: Vec<String> = PERMISSIONS.iter().map(|(k, _)| sq(k)).collect();
-            let created = query(&format!("CREATE company SET {} RETURN AFTER", fields))
-                .await
-                .map_err(ServerFnError::new)?;
+            let created = query(
+                "CREATE company SET name = $name, eik = $eik, vat_number = $vat_number, address = $address, city = $city, phone = $phone, email = $email, manager_name = $manager_name, is_active = true RETURN AFTER",
+                params! {
+                    "name" => name,
+                    "eik" => eik,
+                    "vat_number" => vat_number.clone().filter(|s| !s.trim().is_empty()),
+                    "address" => address.clone().filter(|s| !s.trim().is_empty()),
+                    "city" => city.clone().filter(|s| !s.trim().is_empty()),
+                    "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+                    "email" => email.clone().filter(|s| !s.trim().is_empty()),
+                    "manager_name" => manager_name.clone().filter(|s| !s.trim().is_empty()),
+                },
+            )
+            .await
+            .map_err(ServerFnError::new)?;
             let company_id = created
                 .first()
                 .and_then(|v| v.get("id"))
@@ -91,10 +111,11 @@ async fn save_company(
                 .ok_or_else(|| ServerFnError::new("Неуспешно създаване на фирма."))?
                 .to_string();
 
-            let role_rows = query(&format!(
-                "CREATE role SET company_id = type::record({}), name = 'Управител', description = 'Пълен достъп', permissions = [{}] RETURN AFTER",
-                sq(&company_id), perms.join(", ")
-            ))
+            let perms: Vec<String> = PERMISSIONS.iter().map(|(k, _)| k.to_string()).collect();
+            let role_rows = query(
+                "CREATE role SET company_id = type::record($company_id), name = 'Управител', description = 'Пълен достъп', permissions = $permissions RETURN AFTER",
+                params! { "company_id" => company_id, "permissions" => perms },
+            )
             .await
             .map_err(ServerFnError::new)?;
             let role_id = role_rows
@@ -104,18 +125,18 @@ async fn save_company(
                 .unwrap_or_default()
                 .to_string();
 
-            query(&format!(
-                "CREATE user_company_role SET user_id = type::record({}), company_id = type::record({}), role_id = type::record({})",
-                sq(&user_id), sq(&company_id), sq(&role_id)
-            ))
+            query(
+                "CREATE user_company_role SET user_id = type::record($user_id), company_id = type::record($company_id), role_id = type::record($role_id)",
+                params! { "user_id" => user_id, "company_id" => company_id, "role_id" => role_id },
+            )
             .await
             .map_err(ServerFnError::new)?;
 
             // Подразбиращ се ценов лист за новата фирма („цени на дребно").
-            query(&format!(
-                "CREATE price_list SET company_id = type::record({}), name = 'Цени на дребно', is_default = true, is_active = true, created_at = time::now()",
-                sq(&company_id)
-            ))
+            query(
+                "CREATE price_list SET company_id = type::record($company_id), name = 'Цени на дребно', is_default = true, is_active = true, created_at = time::now()",
+                params!(company_id),
+            )
             .await
             .map_err(ServerFnError::new)?;
         }
@@ -129,14 +150,13 @@ async fn toggle_company_active(user_id: String, id: String, active: bool) -> Res
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, "", "company.toggle", "company", &id, &format!("active={}", active)).await;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_super_admin;
 
     require_super_admin(&user_id).await?;
-    query(&format!(
-        "UPDATE type::record({}) SET is_active = {}",
-        sq(&id), active
-    ))
+    query(
+        "UPDATE type::record($id) SET is_active = $active",
+        params!(id, active),
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())

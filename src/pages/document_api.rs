@@ -1,4 +1,5 @@
 use crate::models::{DocLineInput, Sale, SaleLine, VAT_RATES};
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -11,26 +12,31 @@ pub async fn fetch_documents(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
+    use crate::db_helpers::bind_ref;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
     let mut cond = String::from(" AND kind IN ['sale','return','proforma','order','quote']");
+    let mut binds = params!(company_id);
     if let Some(t) = &doc_type {
         if !t.is_empty() {
-            cond.push_str(&format!(" AND doc_type = {}", sq(t)));
+            cond.push_str(" AND doc_type = $doc_type");
+            binds.push(("doc_type".to_string(), bind_ref(t)));
         }
     }
     if let Some(c) = &customer_id {
         if !c.is_empty() {
-            cond.push_str(&format!(" AND customer_id = type::record({})", sq(c)));
+            cond.push_str(" AND customer_id = type::record($customer_id)");
+            binds.push(("customer_id".to_string(), bind_ref(c)));
         }
     }
-    fetch_all(&format!(
-        "SELECT *, customer_id.name AS customer_name FROM sale WHERE company_id = type::record({}){} ORDER BY created_at DESC LIMIT 200",
-        sq(&company_id),
-        cond
-    ))
+    fetch_all(
+        &format!(
+            "SELECT *, customer_id.name AS customer_name FROM sale WHERE company_id = type::record($company_id){} ORDER BY created_at DESC LIMIT 200",
+            cond
+        ),
+        binds,
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -62,7 +68,7 @@ pub async fn create_document(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction_multi};
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
+    use crate::db_helpers::bind_ref;
     use crate::models::{record_key, round2, vat_split};
     use crate::server::guard::require_permission;
 
@@ -123,13 +129,17 @@ pub async fn create_document(
     }
 
     // Клиентът е задължителен за фактура и известия; фактурата изисква ЕИК.
+    let mut customer_bind: Option<String> = None;
     let cust_part = match &customer_id {
         Some(c) if !c.is_empty() => {
             let c = c.clone();
             if doc_type == "invoice" {
-                let rows = query(&format!("SELECT eik FROM ONLY type::record({})", sq(&c)))
-                    .await
-                    .map_err(ServerFnError::new)?;
+                let rows = query(
+                    "SELECT eik FROM ONLY type::record($c)",
+                    params! { "c" => c.as_str() },
+                )
+                .await
+                .map_err(ServerFnError::new)?;
                 let eik = rows
                     .first()
                     .and_then(|v| v.get("eik"))
@@ -141,13 +151,14 @@ pub async fn create_document(
                     ));
                 }
             }
-            format!("customer_id = type::record({})", sq(&c))
+            customer_bind = Some(c);
+            "customer_id = type::record($customer_id)"
         }
         _ => {
             if matches!(doc_type.as_str(), "invoice" | "credit_note" | "debit_note") {
                 return Err(ServerFnError::new("Изберете клиент."));
             }
-            "customer_id = NONE".to_string()
+            "customer_id = NONE"
         }
     };
 
@@ -165,9 +176,10 @@ pub async fn create_document(
         shop_key.to_string()
     };
 
-    let created_at = match &issue_date {
-        Some(d) if !d.trim().is_empty() => format!("type::datetime({})", sq(d)),
-        _ => "time::now()".to_string(),
+    let issue_date_opt = issue_date.clone().filter(|d| !d.trim().is_empty());
+    let created_at = match &issue_date_opt {
+        Some(_) => "type::datetime($issue_date)",
+        None => "time::now()",
     };
 
     let status = if is_planning { "draft" } else { "completed" };
@@ -181,10 +193,10 @@ pub async fn create_document(
 
     let bank_info: (Option<String>, Option<String>, Option<String>) = match &bank_account_id {
         Some(b) if !b.is_empty() => {
-            let rows = query(&format!(
-                "SELECT name, iban, bic FROM ONLY type::record({})",
-                sq(b)
-            ))
+            let rows = query(
+                "SELECT name, iban, bic FROM ONLY type::record($b)",
+                params! { "b" => b.as_str() },
+            )
             .await
             .map_err(ServerFnError::new)?;
             let row = rows.first();
@@ -197,69 +209,105 @@ pub async fn create_document(
         _ => (None, None, None),
     };
 
+    let note_opt = note.clone().filter(|s| !s.trim().is_empty());
+    let mut tx_params = params! {
+        "counter_id" => format!("counter:{}", counter_key),
+        "company_id" => company_id,
+        "shop_id" => shop_id,
+        "kind" => kind,
+        "doc_type" => doc_type,
+        "status" => status,
+        "user_id" => user_id,
+        "subtotal" => sign * subtotal,
+        "discount_total" => sign * discount_total,
+        "total" => sign * total,
+        "vat_total" => sign * vat_total,
+        "paid_total" => paid_total,
+        "payment_status" => payment_status,
+        "note" => note_opt,
+        "due_date" => due_date.clone().filter(|s| !s.trim().is_empty()),
+        "currency" => currency,
+        "rate" => rate,
+        "issue_date" => issue_date_opt,
+        "tax_event_date" => tax_event_date.clone().filter(|s| !s.trim().is_empty()),
+    };
+    if let Some(c) = &customer_bind {
+        tx_params.push(("customer_id".to_string(), bind_ref(c)));
+    }
     let mut statements = vec![
+        "LET $num = (UPSERT type::record($counter_id) SET seq = (seq ?? 0) + 1 RETURN AFTER)[0].seq".to_string(),
         format!(
-            "LET $num = (UPSERT counter:{} SET seq = (seq ?? 0) + 1 RETURN AFTER)[0].seq",
-            counter_key
-        ),
-        format!(
-            "LET $sale = (CREATE sale SET company_id = type::record({}), shop_id = type::record({}), register_id = NONE, shift_id = NONE, number = $num, kind = {}, doc_type = {}, status = {}, {}, user_id = type::record({}), subtotal = {}, discount_total = {}, total = {}, vat_total = {}, paid_total = {}, payment_status = {}, note = {}, due_date = {}, currency = {}, currency_rate = {}, issue_date = {}, tax_event_date = {}, created_at = {} RETURN AFTER)[0].id",
-            sq(&company_id), sq(&shop_id), sq(&kind), sq(&doc_type), sq(status), cust_part, sq(&user_id),
-            sq_f64(sign * subtotal), sq_f64(sign * discount_total), sq_f64(sign * total),
-            sq_f64(sign * vat_total), sq_f64(paid_total), sq(&payment_status), sq_opt(&note),
-            sq_opt(&due_date), sq(&currency), sq_f64(rate), sq_opt(&issue_date), sq_opt(&tax_event_date), created_at
+            "LET $sale = (CREATE sale SET company_id = type::record($company_id), shop_id = type::record($shop_id), register_id = NONE, shift_id = NONE, number = $num, kind = $kind, doc_type = $doc_type, status = $status, {}, user_id = type::record($user_id), subtotal = $subtotal, discount_total = $discount_total, total = $total, vat_total = $vat_total, paid_total = $paid_total, payment_status = $payment_status, note = $note, due_date = $due_date, currency = $currency, currency_rate = $rate, issue_date = $issue_date, tax_event_date = $tax_event_date, created_at = {} RETURN AFTER)[0].id",
+            cust_part, created_at
         ),
     ];
 
-    for l in &lines {
+    for (j, l) in lines.iter().enumerate() {
         let price_eur = round2(l.unit_price / rate);
         let gross = round2(l.qty * price_eur);
         let line_total = crate::pricing::line_total(gross, l.discount_pct, &l.discount_mode);
         let (net, vat) = vat_split(line_total, l.vat_rate);
         let coeff = if l.unit_coeff.is_finite() && l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 };
-        let pid_part = if l.product_id.trim().is_empty() {
-            "NONE".to_string()
+        let has_pid = !l.product_id.trim().is_empty();
+        let pid_part = if has_pid {
+            tx_params.push((format!("l{j}_product_id"), bind_ref(&l.product_id)));
+            format!("type::record($l{j}_product_id)")
         } else {
-            format!("type::record({})", sq(&l.product_id))
+            "NONE".to_string()
         };
         statements.push(format!(
-            "CREATE sale_line SET sale_id = $sale, product_id = {}, product_name = {}, qty = {}, unit_price = {}, discount_pct = {}, discount_mode = {}, vat_rate = {}, net_amount = {}, vat_amount = {}, total = {}, unit_coeff = {}, unit_name = {}",
-            pid_part, sq(&l.name), sq_f64(sign * l.qty), sq_f64(price_eur),
-            sq_f64(l.discount_pct), sq(&crate::pricing::normalize_mode(&l.discount_mode)),
-            sq_f64(l.vat_rate), sq_f64(sign * net), sq_f64(sign * vat),
-            sq_f64(sign * line_total), sq_f64(coeff), sq(&l.unit_name)
+            "CREATE sale_line SET sale_id = $sale, product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, unit_price = $l{j}_price_eur, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name"
         ));
-        if !is_planning && !l.product_id.trim().is_empty() {
+        tx_params.push((format!("l{j}_name"), bind_ref(&l.name)));
+        tx_params.push((format!("l{j}_qty"), bind_ref(&(sign * l.qty))));
+        tx_params.push((format!("l{j}_price_eur"), bind_ref(&price_eur)));
+        tx_params.push((format!("l{j}_discount_pct"), bind_ref(&l.discount_pct)));
+        tx_params.push((format!("l{j}_discount_mode"), bind_ref(&crate::pricing::normalize_mode(&l.discount_mode))));
+        tx_params.push((format!("l{j}_vat_rate"), bind_ref(&l.vat_rate)));
+        tx_params.push((format!("l{j}_net"), bind_ref(&(sign * net))));
+        tx_params.push((format!("l{j}_vat"), bind_ref(&(sign * vat))));
+        tx_params.push((format!("l{j}_total"), bind_ref(&(sign * line_total))));
+        tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&coeff)));
+        tx_params.push((format!("l{j}_unit_name"), bind_ref(&l.unit_name)));
+        if !is_planning && has_pid {
             let base_qty = round2(l.qty * coeff);
+            let stock_id = format!("stock:{}_{}", shop_key, record_key(&l.product_id));
             statements.push(format!(
-                "UPSERT stock:{}_{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) {} {}",
-                shop_key, record_key(&l.product_id), sq(&shop_id), sq(&l.product_id),
-                if is_return { "+" } else { "-" },
-                sq_f64(base_qty)
+                "UPSERT type::record($l{j}_stock_id) SET shop_id = type::record($shop_id), product_id = type::record($l{j}_product_id), qty = (qty ?? 0) {} $l{j}_base_qty",
+                if is_return { "+" } else { "-" }
             ));
             statements.push(format!(
-                "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, kind = 'sale', ref_id = $sale, user_id = type::record({}), created_at = time::now()",
-                sq(&company_id), sq(&shop_id), sq(&l.product_id), sq_f64(sign * base_qty), sq(&user_id)
+                "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($l{j}_product_id), qty = $l{j}_move_qty, kind = 'sale', ref_id = $sale, user_id = type::record($user_id), created_at = time::now()"
             ));
+            tx_params.push((format!("l{j}_stock_id"), bind_ref(&stock_id)));
+            tx_params.push((format!("l{j}_base_qty"), bind_ref(&base_qty)));
+            tx_params.push((format!("l{j}_move_qty"), bind_ref(&(sign * base_qty))));
         }
     }
 
     if !is_planning {
         if let Some(method) = &payment_method {
             let bank_id_part = match &bank_account_id {
-                Some(b) if !b.is_empty() => format!("bank_account_id = type::record({})", sq(b)),
-                _ => "bank_account_id = NONE".to_string(),
+                Some(b) if !b.is_empty() => {
+                    tx_params.push(("bank_account_id".to_string(), bind_ref(b)));
+                    "bank_account_id = type::record($bank_account_id)"
+                }
+                _ => "bank_account_id = NONE",
             };
+            tx_params.push(("pay_method".to_string(), bind_ref(method)));
+            tx_params.push(("pay_amount".to_string(), bind_ref(&(sign * total))));
+            tx_params.push(("bank_account_name".to_string(), bind_ref(&bank_info.0)));
+            tx_params.push(("bank_account_iban".to_string(), bind_ref(&bank_info.1)));
+            tx_params.push(("bank_account_bic".to_string(), bind_ref(&bank_info.2)));
             statements.push(format!(
-                "CREATE payment SET sale_id = $sale, method = {}, amount = {}, note = {}, {}, bank_account_name = {}, bank_account_iban = {}, bank_account_bic = {}, created_at = time::now()",
-                sq(method), sq_f64(sign * total), sq_opt(&note), bank_id_part,
-                sq_opt(&bank_info.0), sq_opt(&bank_info.1), sq_opt(&bank_info.2)
+                "CREATE payment SET sale_id = $sale, method = $pay_method, amount = $pay_amount, note = $note, {}, bank_account_name = $bank_account_name, bank_account_iban = $bank_account_iban, bank_account_bic = $bank_account_bic, created_at = time::now()",
+                bank_id_part
             ));
         }
     }
 
     statements.push("SELECT * FROM ONLY $sale".to_string());
-    let results = transaction_multi(statements).await.map_err(ServerFnError::new)?;
+    let results = transaction_multi(statements, tx_params).await.map_err(ServerFnError::new)?;
     let sale_row = results
         .last()
         .and_then(|r| r.first())
@@ -270,11 +318,10 @@ pub async fn create_document(
     // Фактурите и известията имат 10-цифрен номер от общата последователност.
     if doc_type != "receipt" && !is_planning {
         let num = format!("{:010}", sale.number);
-        query(&format!(
-            "UPDATE type::record({}) SET invoice_number = {}",
-            sq(sale.id.as_deref().unwrap_or_default()),
-            sq(&num)
-        ))
+        query(
+            "UPDATE type::record($id) SET invoice_number = $num",
+            params! { "id" => sale.id.as_deref().unwrap_or_default(), "num" => num },
+        )
         .await
         .map_err(ServerFnError::new)?;
         sale.invoice_number = Some(num);
@@ -295,17 +342,19 @@ pub async fn transform_document(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one, query};
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "pos.sell").await?;
     if !matches!(target.as_str(), "invoice" | "receipt") {
         return Err(ServerFnError::new("Целта на трансформацията е продажба или фактура."));
     }
-    let doc: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&doc_id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
+    let doc: Sale = fetch_one(
+        "SELECT * FROM ONLY type::record($doc_id)",
+        params!(doc_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
     if doc.company_id != company_id {
         return Err(ServerFnError::new("Документът е на друга фирма."));
     }
@@ -315,10 +364,10 @@ pub async fn transform_document(
     if doc.status != "draft" {
         return Err(ServerFnError::new("Документът вече е конвертиран."));
     }
-    let lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
-        sq(&doc_id)
-    ))
+    let lines: Vec<SaleLine> = fetch_all(
+        "SELECT * FROM sale_line WHERE sale_id = type::record($doc_id)",
+        params!(doc_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -354,7 +403,7 @@ pub async fn transform_document(
     note.push_str(&format!("от {} №{}", src_label, doc.number));
 
     let new_sale = create_document(
-        user_id,
+        __sess_token.clone(),
         company_id,
         Some(doc.shop_id.clone()),
         target,
@@ -372,12 +421,10 @@ pub async fn transform_document(
     .await?;
 
     let new_id = new_sale.id.clone().unwrap_or_default();
-    query(&format!(
-        "UPDATE type::record({}) SET status = 'converted'; UPDATE type::record({}) SET source_doc_id = type::record({})",
-        sq(&doc_id),
-        sq(&new_id),
-        sq(&doc_id)
-    ))
+    query(
+        "UPDATE type::record($doc_id) SET status = 'converted'; UPDATE type::record($new_id) SET source_doc_id = type::record($doc_id)",
+        params! { "doc_id" => doc_id, "new_id" => new_id },
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(new_sale)
@@ -393,25 +440,26 @@ pub async fn delete_document(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query};
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "pos.sell").await?;
-    let doc: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&doc_id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
+    let doc: Sale = fetch_one(
+        "SELECT * FROM ONLY type::record($doc_id)",
+        params!(doc_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
     if doc.company_id != company_id {
         return Err(ServerFnError::new("Документът е на друга фирма."));
     }
     if !crate::models::is_planning_doc(&doc.kind) || doc.status != "draft" {
         return Err(ServerFnError::new("Само чернова на планиращ документ може да се изтрие."));
     }
-    query(&format!(
-        "DELETE sale_line WHERE sale_id = type::record({}); DELETE type::record({})",
-        sq(&doc_id),
-        sq(&doc_id)
-    ))
+    query(
+        "DELETE sale_line WHERE sale_id = type::record($doc_id); DELETE type::record($doc_id)",
+        params!(doc_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())

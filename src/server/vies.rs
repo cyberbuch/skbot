@@ -1,4 +1,5 @@
 use crate::models::VatCheckResult;
+use crate::params;
 use dioxus::prelude::*;
 
 /// Online VAT number verification against the EU VIES REST API
@@ -11,12 +12,11 @@ pub async fn verify_vat(user_id: String, vat: String) -> Result<VatCheckResult, 
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
 
-    let rows = query(&format!(
-        "SELECT is_active FROM ONLY type::record({})",
-        sq(&user_id)
-    ))
+    let rows = query(
+        "SELECT is_active FROM ONLY type::record($user_id)",
+        params!(user_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if rows.first().and_then(|v| v.get("is_active")).and_then(|v| v.as_bool()) != Some(true) {

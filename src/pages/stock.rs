@@ -3,6 +3,7 @@ use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::{Batch, StockMove, StockRow};
 use crate::pages::purchases::create_restock_order;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -10,14 +11,13 @@ async fn fetch_stock(user_id: String, company_id: String, shop_id: String) -> Re
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT id AS product_id, name AS product_name, barcode, (min_qty ?? 0) AS min_qty, unit_id.short_name AS unit_name, ((SELECT VALUE qty FROM stock WHERE shop_id = type::record({}) AND product_id = $parent.id LIMIT 1)[0] ?? 0) AS qty FROM product WHERE company_id = type::record({}) AND track_stock = true AND is_service = false AND is_active = true ORDER BY name ASC",
-        sq(&shop_id), sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT id AS product_id, name AS product_name, barcode, (min_qty ?? 0) AS min_qty, unit_id.short_name AS unit_name, ((SELECT VALUE qty FROM stock WHERE shop_id = type::record($shop_id) AND product_id = $parent.id LIMIT 1)[0] ?? 0) AS qty FROM product WHERE company_id = type::record($company_id) AND track_stock = true AND is_service = false AND is_active = true ORDER BY name ASC",
+        params!(shop_id, company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -34,7 +34,6 @@ async fn adjust_stock(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction};
-    use crate::db_helpers::{sq, sq_f64};
     use crate::models::record_key;
     use crate::server::guard::require_permission;
 
@@ -46,32 +45,34 @@ async fn adjust_stock(
         return Err(ServerFnError::new("Основанието за корекция е задължително."));
     }
 
-    let rows = query(&format!(
-        "SELECT VALUE qty FROM stock WHERE shop_id = type::record({}) AND product_id = type::record({}) LIMIT 1",
-        sq(&shop_id), sq(&product_id)
-    ))
+    let rows = query(
+        "SELECT VALUE qty FROM stock WHERE shop_id = type::record($shop_id) AND product_id = type::record($product_id) LIMIT 1",
+        params!(shop_id, product_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let current = rows.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
     let delta = crate::models::round2(new_qty - current);
 
-    let stock_key = format!("{}_{}", record_key(&shop_id), record_key(&product_id));
+    let stock_id = format!("stock:{}_{}", record_key(&shop_id), record_key(&product_id));
     // Делтата се отразява и като adjustment партида, за да сумата на партидите
     // да следва наличността.
-    transaction(vec![
-        format!(
-            "UPSERT stock:{} SET shop_id = type::record({}), product_id = type::record({}), qty = {}",
-            stock_key, sq(&shop_id), sq(&product_id), sq_f64(new_qty)
-        ),
-        format!(
-            "LET $b = (CREATE batch SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, purchase_price = 0, kind = 'adjustment', created_at = time::now() RETURN AFTER)[0].id",
-            sq(&company_id), sq(&shop_id), sq(&product_id), sq_f64(delta)
-        ),
-        format!(
-            "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, kind = 'adjustment', note = {}, batch_id = $b, user_id = type::record({}), created_at = time::now()",
-            sq(&company_id), sq(&shop_id), sq(&product_id), sq_f64(delta), sq(&note), sq(&user_id)
-        ),
-    ])
+    transaction(
+        vec![
+            "UPSERT type::record($stock_id) SET shop_id = type::record($shop_id), product_id = type::record($product_id), qty = $new_qty".to_string(),
+            "LET $b = (CREATE batch SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($product_id), qty = $delta, purchase_price = 0, kind = 'adjustment', created_at = time::now() RETURN AFTER)[0].id".to_string(),
+            "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($product_id), qty = $delta, kind = 'adjustment', note = $note, batch_id = $b, user_id = type::record($user_id), created_at = time::now()".to_string(),
+        ],
+        params! {
+            "stock_id" => stock_id,
+            "shop_id" => shop_id,
+            "product_id" => product_id,
+            "new_qty" => new_qty,
+            "delta" => delta,
+            "note" => note,
+            "user_id" => user_id,
+        },
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())
@@ -86,14 +87,13 @@ async fn fetch_stock_moves(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT *, product_id.name AS product_name FROM stock_move WHERE shop_id = type::record({}) ORDER BY created_at DESC LIMIT 100",
-        sq(&shop_id)
-    ))
+    fetch_all(
+        "SELECT *, product_id.name AS product_name FROM stock_move WHERE shop_id = type::record($shop_id) ORDER BY created_at DESC LIMIT 100",
+        params!(shop_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -584,19 +584,17 @@ pub fn Stock() -> Element {
 }
 
 /// Метод за разпределение по партиди от настройките на фирмата (default fifo).
-#[server]
+/// Вътрешен helper — получава вече резолвнат `user_id` (вика се само от server код).
+#[cfg(feature = "server")]
 pub async fn fetch_batch_method(user_id: String, company_id: String) -> Result<String, ServerFnError> {
-    let __sess_token = user_id.clone();
-    let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    let rows = query(&format!(
-        "SELECT VALUE value FROM setting WHERE company_id = type::record({}) AND key = 'batch_method' LIMIT 1",
-        sq(&company_id)
-    ))
+    let rows = query(
+        "SELECT VALUE value FROM setting WHERE company_id = type::record($company_id) AND key = 'batch_method' LIMIT 1",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(rows
@@ -607,10 +605,11 @@ pub async fn fetch_batch_method(user_id: String, company_id: String) -> Result<S
 }
 
 /// Заявления, които консумират `qty` от партидите на продукта по зададения метод
-/// (fifo/lifo/fefo; manual → нищо). Връща (заявления, разпределено количество).
+/// (fifo/lifo/fefo; manual → нищо). Връща (заявления, разпределено количество, bind параметри).
 /// `ref_expr` се вмъква сурово като ref_id (напр. "$sale" или "type::record('sale:x')").
+/// `prefix` прави bind имената уникални, когато се вика многократно в една транзакция.
 /// Само чете партидите — изпълнението става в транзакцията на извикващия.
-#[server]
+#[cfg(feature = "server")]
 pub async fn batch_consume_statements(
     user_id: String,
     company_id: String,
@@ -619,26 +618,25 @@ pub async fn batch_consume_statements(
     qty: f64,
     kind: String,
     ref_expr: String,
-) -> Result<(Vec<String>, f64), ServerFnError> {
-    let __sess_token = user_id.clone();
-    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    prefix: &str,
+) -> Result<(Vec<String>, f64, crate::db_helpers::Params), ServerFnError> {
     use crate::batches::{plan_allocation, BatchRef};
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_f64};
+    use crate::db_helpers::bind_ref;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
     if !qty.is_finite() || qty <= 0.0 {
-        return Ok((vec![], 0.0));
+        return Ok((vec![], 0.0, params!()));
     }
-    let method = fetch_batch_method(__sess_token.clone(), company_id.clone()).await?;
+    let method = fetch_batch_method(user_id.clone(), company_id.clone()).await?;
     if method == "manual" {
-        return Ok((vec![], 0.0));
+        return Ok((vec![], 0.0, params!()));
     }
-    let rows = query(&format!(
-        "SELECT id, qty, expiry_date, created_at FROM batch WHERE company_id = type::record({}) AND shop_id = type::record({}) AND product_id = type::record({}) AND qty > 0 ORDER BY created_at ASC",
-        sq(&company_id), sq(&shop_id), sq(&product_id)
-    ))
+    let rows = query(
+        "SELECT id, qty, expiry_date, created_at FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND product_id = type::record($product_id) AND qty > 0 ORDER BY created_at ASC",
+        params!(company_id, shop_id, product_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let batches: Vec<BatchRef> = rows
@@ -653,25 +651,31 @@ pub async fn batch_consume_statements(
         .collect();
     let plan = plan_allocation(batches, qty, &method);
     let mut stmts = vec![];
+    let mut binds: crate::db_helpers::Params = vec![
+        (format!("{prefix}_company_id"), bind_ref(&company_id)),
+        (format!("{prefix}_shop_id"), bind_ref(&shop_id)),
+        (format!("{prefix}_product_id"), bind_ref(&product_id)),
+        (format!("{prefix}_kind"), bind_ref(&kind)),
+        (format!("{prefix}_user_id"), bind_ref(&user_id)),
+    ];
     let mut allocated = 0.0f64;
-    for (bid, take) in &plan {
+    for (i, (bid, take)) in plan.iter().enumerate() {
         stmts.push(format!(
-            "UPDATE type::record({}) SET qty = qty - {}",
-            sq(bid),
-            sq_f64(*take)
+            "UPDATE type::record(${prefix}_b{i}_bid) SET qty = qty - ${prefix}_b{i}_take"
         ));
         stmts.push(format!(
-            "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = -{}, kind = {}, ref_id = {}, batch_id = type::record({}), user_id = type::record({}), created_at = time::now()",
-            sq(&company_id), sq(&shop_id), sq(&product_id), sq_f64(*take), sq(&kind), ref_expr, sq(bid), sq(&user_id)
+            "CREATE stock_move SET company_id = type::record(${prefix}_company_id), shop_id = type::record(${prefix}_shop_id), product_id = type::record(${prefix}_product_id), qty = -${prefix}_b{i}_take, kind = ${prefix}_kind, ref_id = {ref_expr}, batch_id = type::record(${prefix}_b{i}_bid), user_id = type::record(${prefix}_user_id), created_at = time::now()"
         ));
+        binds.push((format!("{prefix}_b{i}_bid"), bind_ref(bid)));
+        binds.push((format!("{prefix}_b{i}_take"), bind_ref(take)));
         allocated += take;
     }
-    Ok((stmts, crate::models::round2(allocated)))
+    Ok((stmts, crate::models::round2(allocated), binds))
 }
 
 /// Заявления, които връщат `qty` обратно в наличност: към най-новата партида на
 /// продукта или в нова партида (kind). Включва stock_move с batch_id.
-#[server]
+#[cfg(feature = "server")]
 pub async fn batch_restock_statements(
     user_id: String,
     company_id: String,
@@ -680,47 +684,51 @@ pub async fn batch_restock_statements(
     qty: f64,
     kind: String,
     ref_expr: String,
-) -> Result<Vec<String>, ServerFnError> {
-    let __sess_token = user_id.clone();
-    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    prefix: &str,
+) -> Result<(Vec<String>, crate::db_helpers::Params), ServerFnError> {
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_f64};
+    use crate::db_helpers::bind_ref;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
     if !qty.is_finite() || qty <= 0.0 {
-        return Ok(vec![]);
+        return Ok((vec![], params!()));
     }
-    let rows = query(&format!(
-        "SELECT id, created_at FROM batch WHERE company_id = type::record({}) AND shop_id = type::record({}) AND product_id = type::record({}) ORDER BY created_at DESC LIMIT 1",
-        sq(&company_id), sq(&shop_id), sq(&product_id)
-    ))
+    let rows = query(
+        "SELECT id, created_at FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND product_id = type::record($product_id) ORDER BY created_at DESC LIMIT 1",
+        params!(company_id, shop_id, product_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let bid = rows.first().and_then(|v| v.get("id")).and_then(|v| v.as_str());
     let mut stmts = vec![];
+    let mut binds: crate::db_helpers::Params = vec![
+        (format!("{prefix}_company_id"), bind_ref(&company_id)),
+        (format!("{prefix}_shop_id"), bind_ref(&shop_id)),
+        (format!("{prefix}_product_id"), bind_ref(&product_id)),
+        (format!("{prefix}_qty"), bind_ref(&qty)),
+        (format!("{prefix}_kind"), bind_ref(&kind)),
+        (format!("{prefix}_user_id"), bind_ref(&user_id)),
+    ];
     let batch_ref = match bid {
         Some(b) => {
             stmts.push(format!(
-                "UPDATE type::record({}) SET qty = qty + {}",
-                sq(b),
-                sq_f64(qty)
+                "UPDATE type::record(${prefix}_bid) SET qty = qty + ${prefix}_qty"
             ));
-            format!("type::record({})", sq(b))
+            binds.push((format!("{prefix}_bid"), bind_ref(&b.to_string())));
+            format!("type::record(${prefix}_bid)")
         }
         None => {
             stmts.push(format!(
-                "LET $b = (CREATE batch SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, purchase_price = 0, kind = {}, created_at = time::now() RETURN AFTER)[0].id",
-                sq(&company_id), sq(&shop_id), sq(&product_id), sq_f64(qty), sq(&kind)
+                "LET $b = (CREATE batch SET company_id = type::record(${prefix}_company_id), shop_id = type::record(${prefix}_shop_id), product_id = type::record(${prefix}_product_id), qty = ${prefix}_qty, purchase_price = 0, kind = ${prefix}_kind, created_at = time::now() RETURN AFTER)[0].id"
             ));
             "$b".to_string()
         }
     };
     stmts.push(format!(
-        "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, kind = {}, ref_id = {}, batch_id = {}, user_id = type::record({}), created_at = time::now()",
-        sq(&company_id), sq(&shop_id), sq(&product_id), sq_f64(qty), sq(&kind), ref_expr, batch_ref, sq(&user_id)
+        "CREATE stock_move SET company_id = type::record(${prefix}_company_id), shop_id = type::record(${prefix}_shop_id), product_id = type::record(${prefix}_product_id), qty = ${prefix}_qty, kind = ${prefix}_kind, ref_id = {ref_expr}, batch_id = {batch_ref}, user_id = type::record(${prefix}_user_id), created_at = time::now()"
     ));
-    Ok(stmts)
+    Ok((stmts, binds))
 }
 
 #[server]
@@ -732,14 +740,13 @@ pub async fn fetch_batches(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT *, product_id.name AS product_name FROM batch WHERE company_id = type::record({}) AND shop_id = type::record({}) AND qty > 0 ORDER BY created_at ASC",
-        sq(&company_id), sq(&shop_id)
-    ))
+    fetch_all(
+        "SELECT *, product_id.name AS product_name FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND qty > 0 ORDER BY created_at ASC",
+        params!(company_id, shop_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -754,15 +761,16 @@ pub async fn save_batch_expiry(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "stock.manage").await?;
-    query(&format!(
-        "UPDATE type::record({}) SET expiry_date = {}",
-        sq(&id),
-        sq_opt(&expiry_date)
-    ))
+    query(
+        "UPDATE type::record($id) SET expiry_date = $expiry_date",
+        params! {
+            "id" => id,
+            "expiry_date" => expiry_date.clone().filter(|s| !s.trim().is_empty()),
+        },
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())
@@ -783,7 +791,7 @@ pub async fn save_stocktake(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{query, transaction_multi};
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
+    use crate::db_helpers::bind_ref;
     use crate::models::record_key;
     use crate::server::guard::require_permission;
 
@@ -795,19 +803,24 @@ pub async fn save_stocktake(
         return Err(ServerFnError::new("Няма продукти за ревизия."));
     }
     let shop_key = record_key(&shop_id);
-    let mut statements = vec![format!(
-        "LET $t = (CREATE stock_take SET company_id = type::record({}), shop_id = type::record({}), note = {}, user_id = type::record({}), created_at = time::now() RETURN AFTER)[0].id",
-        sq(&company_id), sq(&shop_id), sq(&note), sq(&user_id)
-    )];
+    let mut statements = vec![
+        "LET $t = (CREATE stock_take SET company_id = type::record($company_id), shop_id = type::record($shop_id), note = $note, user_id = type::record($user_id), created_at = time::now() RETURN AFTER)[0].id".to_string(),
+    ];
+    let mut binds = params! {
+        "company_id" => company_id,
+        "shop_id" => shop_id,
+        "note" => note,
+        "user_id" => user_id,
+    };
     let mut changed = 0usize;
-    for (pid, counted) in &items {
+    for (j, (pid, counted)) in items.iter().enumerate() {
         if pid.is_empty() || !counted.is_finite() || *counted < 0.0 {
             return Err(ServerFnError::new("Невалидно количество при ревизия."));
         }
-        let rows = query(&format!(
-            "SELECT VALUE qty FROM stock WHERE shop_id = type::record({}) AND product_id = type::record({}) LIMIT 1",
-            sq(&shop_id), sq(pid)
-        ))
+        let rows = query(
+            "SELECT VALUE qty FROM stock WHERE shop_id = type::record($shop_id) AND product_id = type::record($pid) LIMIT 1",
+            params! { "shop_id" => shop_id, "pid" => pid.as_str() },
+        )
         .await
         .map_err(ServerFnError::new)?;
         let current = rows.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -815,22 +828,23 @@ pub async fn save_stocktake(
         if delta.abs() < 0.0001 {
             continue;
         }
-        let stock_key = format!("{}_{}", shop_key, record_key(pid));
+        let stock_id = format!("stock:{}_{}", shop_key, record_key(pid));
         statements.push(format!(
-            "UPSERT stock:{} SET shop_id = type::record({}), product_id = type::record({}), qty = {}",
-            stock_key, sq(&shop_id), sq(pid), sq_f64(*counted)
+            "UPSERT type::record($i{j}_stock_id) SET shop_id = type::record($shop_id), product_id = type::record($i{j}_pid), qty = $i{j}_qty"
         ));
         statements.push(format!(
-            "LET $b = (CREATE batch SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, purchase_price = 0, kind = 'adjustment', created_at = time::now() RETURN AFTER)[0].id",
-            sq(&company_id), sq(&shop_id), sq(pid), sq_f64(delta)
+            "LET $b = (CREATE batch SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($i{j}_pid), qty = $i{j}_delta, purchase_price = 0, kind = 'adjustment', created_at = time::now() RETURN AFTER)[0].id"
         ));
         statements.push(format!(
-            "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, kind = 'revision', ref_id = $t, batch_id = $b, note = {}, user_id = type::record({}), created_at = time::now()",
-            sq(&company_id), sq(&shop_id), sq(pid), sq_f64(delta), sq_opt(&Some(note.clone())), sq(&user_id)
+            "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($i{j}_pid), qty = $i{j}_delta, kind = 'revision', ref_id = $t, batch_id = $b, note = $note, user_id = type::record($user_id), created_at = time::now()"
         ));
+        binds.push((format!("i{j}_stock_id"), bind_ref(&stock_id)));
+        binds.push((format!("i{j}_pid"), bind_ref(pid)));
+        binds.push((format!("i{j}_qty"), bind_ref(counted)));
+        binds.push((format!("i{j}_delta"), bind_ref(&delta)));
         changed += 1;
     }
-    transaction_multi(statements).await.map_err(ServerFnError::new)?;
+    transaction_multi(statements, binds).await.map_err(ServerFnError::new)?;
     Ok(changed)
 }
 
@@ -852,7 +866,7 @@ pub async fn transfer_stock(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::batches::{plan_allocation, BatchRef};
     use crate::db::{query, transaction_multi};
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
+    use crate::db_helpers::bind_ref;
     use crate::models::record_key;
     use crate::server::guard::require_permission;
 
@@ -864,20 +878,20 @@ pub async fn transfer_stock(
         return Err(ServerFnError::new("Невалидно количество за трансфер."));
     }
     for s in [&from_shop, &to_shop] {
-        let rows = query(&format!(
-            "SELECT id FROM shop WHERE company_id = type::record({}) AND id = type::record({})",
-            sq(&company_id), sq(s)
-        ))
+        let rows = query(
+            "SELECT id FROM shop WHERE company_id = type::record($company_id) AND id = type::record($shop_id)",
+            params! { "company_id" => company_id, "shop_id" => s.as_str() },
+        )
         .await
         .map_err(ServerFnError::new)?;
         if rows.is_empty() {
             return Err(ServerFnError::new("Обектът не е на фирмата."));
         }
     }
-    let rows = query(&format!(
-        "SELECT VALUE qty FROM stock WHERE shop_id = type::record({}) AND product_id = type::record({}) LIMIT 1",
-        sq(&from_shop), sq(&product_id)
-    ))
+    let rows = query(
+        "SELECT VALUE qty FROM stock WHERE shop_id = type::record($shop_id) AND product_id = type::record($product_id) LIMIT 1",
+        params!(from_shop, product_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let current = rows.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -886,10 +900,10 @@ pub async fn transfer_stock(
     }
 
     // План за консумация от партидите на източника (fifo) + средна доставна цена.
-    let brows = query(&format!(
-        "SELECT id, qty, expiry_date, purchase_price, created_at FROM batch WHERE company_id = type::record({}) AND shop_id = type::record({}) AND product_id = type::record({}) AND qty > 0 ORDER BY created_at ASC",
-        sq(&company_id), sq(&from_shop), sq(&product_id)
-    ))
+    let brows = query(
+        "SELECT id, qty, expiry_date, purchase_price, created_at FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND product_id = type::record($product_id) AND qty > 0 ORDER BY created_at ASC",
+        params!(company_id, from_shop, product_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let batches: Vec<BatchRef> = brows.iter().enumerate().map(|(i, r)| BatchRef {
@@ -909,45 +923,48 @@ pub async fn transfer_stock(
 
     let from_key = record_key(&from_shop);
     let to_key = record_key(&to_shop);
+    let from_stock_id = format!("stock:{}_{}", from_key, record_key(&product_id));
+    let to_stock_id = format!("stock:{}_{}", to_key, record_key(&product_id));
+    let mut binds = params! {
+        "company_id" => company_id,
+        "from_shop" => from_shop,
+        "to_shop" => to_shop,
+        "product_id" => product_id,
+        "qty" => qty,
+        "note" => note,
+        "user_id" => user_id,
+        "from_stock_id" => from_stock_id,
+        "to_stock_id" => to_stock_id,
+        "avg_cost" => avg_cost,
+    };
     let mut statements = vec![
-        format!(
-            "LET $t = (CREATE stock_transfer SET company_id = type::record({}), from_shop_id = type::record({}), to_shop_id = type::record({}), product_id = type::record({}), qty = {}, note = {}, user_id = type::record({}), created_at = time::now() RETURN AFTER)[0].id",
-            sq(&company_id), sq(&from_shop), sq(&to_shop), sq(&product_id), sq_f64(qty), sq_opt(&Some(note.clone())), sq(&user_id)
-        ),
-        format!(
-            "UPSERT stock:{}_{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) - {}",
-            from_key, record_key(&product_id), sq(&from_shop), sq(&product_id), sq_f64(qty)
-        ),
-        format!(
-            "UPSERT stock:{}_{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) + {}",
-            to_key, record_key(&product_id), sq(&to_shop), sq(&product_id), sq_f64(qty)
-        ),
+        "LET $t = (CREATE stock_transfer SET company_id = type::record($company_id), from_shop_id = type::record($from_shop), to_shop_id = type::record($to_shop), product_id = type::record($product_id), qty = $qty, note = $note, user_id = type::record($user_id), created_at = time::now() RETURN AFTER)[0].id".to_string(),
+        "UPSERT type::record($from_stock_id) SET shop_id = type::record($from_shop), product_id = type::record($product_id), qty = (qty ?? 0) - $qty".to_string(),
+        "UPSERT type::record($to_stock_id) SET shop_id = type::record($to_shop), product_id = type::record($product_id), qty = (qty ?? 0) + $qty".to_string(),
     ];
-    for (bid, take) in &plan {
+    for (i, (bid, take)) in plan.iter().enumerate() {
         statements.push(format!(
-            "UPDATE type::record({}) SET qty = qty - {}",
-            sq(bid), sq_f64(*take)
+            "UPDATE type::record($b{i}_bid) SET qty = qty - $b{i}_take"
         ));
         statements.push(format!(
-            "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = -{}, kind = 'transfer_out', ref_id = $t, batch_id = type::record({}), user_id = type::record({}), created_at = time::now()",
-            sq(&company_id), sq(&from_shop), sq(&product_id), sq_f64(*take), sq(bid), sq(&user_id)
+            "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($from_shop), product_id = type::record($product_id), qty = -$b{i}_take, kind = 'transfer_out', ref_id = $t, batch_id = type::record($b{i}_bid), user_id = type::record($user_id), created_at = time::now()"
         ));
+        binds.push((format!("b{i}_bid"), bind_ref(bid)));
+        binds.push((format!("b{i}_take"), bind_ref(take)));
     }
     let rem = crate::models::round2(qty - allocated);
     if rem > 0.0001 {
-        statements.push(format!(
-            "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = -{}, kind = 'transfer_out', ref_id = $t, user_id = type::record({}), created_at = time::now()",
-            sq(&company_id), sq(&from_shop), sq(&product_id), sq_f64(rem), sq(&user_id)
-        ));
+        binds.push(("rem".to_string(), bind_ref(&rem)));
+        statements.push(
+            "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($from_shop), product_id = type::record($product_id), qty = -$rem, kind = 'transfer_out', ref_id = $t, user_id = type::record($user_id), created_at = time::now()".to_string(),
+        );
     }
-    statements.push(format!(
-        "LET $b = (CREATE batch SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, purchase_price = {}, kind = 'transfer', created_at = time::now() RETURN AFTER)[0].id",
-        sq(&company_id), sq(&to_shop), sq(&product_id), sq_f64(qty), sq_f64(avg_cost)
-    ));
-    statements.push(format!(
-        "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, kind = 'transfer_in', ref_id = $t, batch_id = $b, user_id = type::record({}), created_at = time::now()",
-        sq(&company_id), sq(&to_shop), sq(&product_id), sq_f64(qty), sq(&user_id)
-    ));
-    transaction_multi(statements).await.map_err(ServerFnError::new)?;
+    statements.push(
+        "LET $b = (CREATE batch SET company_id = type::record($company_id), shop_id = type::record($to_shop), product_id = type::record($product_id), qty = $qty, purchase_price = $avg_cost, kind = 'transfer', created_at = time::now() RETURN AFTER)[0].id".to_string(),
+    );
+    statements.push(
+        "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($to_shop), product_id = type::record($product_id), qty = $qty, kind = 'transfer_in', ref_id = $t, batch_id = $b, user_id = type::record($user_id), created_at = time::now()".to_string(),
+    );
+    transaction_multi(statements, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }

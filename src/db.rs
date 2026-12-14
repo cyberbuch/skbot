@@ -1,6 +1,8 @@
 #![cfg(feature = "server")]
 
+use crate::db_helpers::Params;
 use crate::error::{AppError, Result};
+use crate::params;
 use serde_json::Value;
 use std::env;
 use std::sync::LazyLock;
@@ -109,14 +111,14 @@ impl QueryFailure {
 
 /// Execute SQL and return one result set per statement.
 /// Every statement must succeed, otherwise the whole call fails.
-#[instrument(skip(sql), fields(query_len = sql.len()))]
-pub async fn query_multi(sql: &str) -> Result<Vec<Vec<Value>>> {
+#[instrument(skip(sql, params), fields(query_len = sql.len(), binds = params.len()))]
+pub async fn query_multi(sql: &str, params: Params) -> Result<Vec<Vec<Value>>> {
     debug!("Executing query");
 
     let max_retries = 3u32;
 
     for attempt in 0..=max_retries {
-        match execute(sql).await {
+        match execute(sql, &params).await {
             Ok(out) => {
                 debug!(statements = out.len(), "Query returned results");
                 return Ok(out);
@@ -144,8 +146,8 @@ pub async fn query_multi(sql: &str) -> Result<Vec<Vec<Value>>> {
 /// client cut off at 30s, so keep the same ceiling here.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 
-async fn execute(sql: &str) -> std::result::Result<Vec<Vec<Value>>, QueryFailure> {
-    match tokio::time::timeout(QUERY_TIMEOUT, execute_inner(sql)).await {
+async fn execute(sql: &str, params: &Params) -> std::result::Result<Vec<Vec<Value>>, QueryFailure> {
+    match tokio::time::timeout(QUERY_TIMEOUT, execute_inner(sql, params)).await {
         Ok(r) => r,
         Err(_) => Err(QueryFailure::fatal(format!(
             "Query timed out after {}s",
@@ -163,9 +165,16 @@ fn is_cascade_error(e: &surrealdb::Error) -> bool {
     )
 }
 
-async fn execute_inner(sql: &str) -> std::result::Result<Vec<Vec<Value>>, QueryFailure> {
+async fn execute_inner(
+    sql: &str,
+    params: &Params,
+) -> std::result::Result<Vec<Vec<Value>>, QueryFailure> {
     let db = client().await?;
-    let mut response = match db.query(sql).await {
+    let mut q = db.query(sql);
+    for (name, value) in params {
+        q = q.bind((name.as_str(), value.clone()));
+    }
+    let mut response = match q.await {
         Ok(r) => r,
         Err(e) => {
             let failure = QueryFailure::from_query_error(e);
@@ -200,8 +209,8 @@ async fn execute_inner(sql: &str) -> std::result::Result<Vec<Vec<Value>>, QueryF
 }
 
 /// Execute SQL and return the first statement's result set.
-pub async fn query(sql: &str) -> Result<Vec<Value>> {
-    let mut all = query_multi(sql).await?;
+pub async fn query(sql: &str, params: Params) -> Result<Vec<Value>> {
+    let mut all = query_multi(sql, params).await?;
     Ok(if all.is_empty() {
         Vec::new()
     } else {
@@ -232,8 +241,8 @@ fn strip_transaction_slots(mut all: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
     all
 }
 
-pub async fn transaction(statements: Vec<String>) -> Result<Vec<Value>> {
-    let mut all = transaction_multi(statements).await?;
+pub async fn transaction(statements: Vec<String>, params: Params) -> Result<Vec<Value>> {
+    let mut all = transaction_multi(statements, params).await?;
     Ok(if all.is_empty() {
         Vec::new()
     } else {
@@ -242,22 +251,25 @@ pub async fn transaction(statements: Vec<String>) -> Result<Vec<Value>> {
 }
 
 /// Run statements in a transaction; returns one result set per statement.
-pub async fn transaction_multi(statements: Vec<String>) -> Result<Vec<Vec<Value>>> {
+pub async fn transaction_multi(statements: Vec<String>, params: Params) -> Result<Vec<Vec<Value>>> {
     Ok(strip_transaction_slots(
-        query_multi(&wrap_transaction(statements)).await?,
+        query_multi(&wrap_transaction(statements), params).await?,
     ))
 }
 
-pub async fn fetch_all<T: serde::de::DeserializeOwned>(sql: &str) -> Result<Vec<T>> {
-    let results = query(sql).await?;
+pub async fn fetch_all<T: serde::de::DeserializeOwned>(sql: &str, params: Params) -> Result<Vec<T>> {
+    let results = query(sql, params).await?;
     Ok(results
         .into_iter()
         .filter_map(|v| serde_json::from_value(v).ok())
         .collect())
 }
 
-pub async fn fetch_one<T: serde::de::DeserializeOwned>(sql: &str) -> Result<Option<T>> {
-    let results = query(sql).await?;
+pub async fn fetch_one<T: serde::de::DeserializeOwned>(
+    sql: &str,
+    params: Params,
+) -> Result<Option<T>> {
+    let results = query(sql, params).await?;
     Ok(results
         .into_iter()
         .next()
@@ -286,6 +298,7 @@ async fn run_migrations() -> Result<()> {
            DEFINE FIELD IF NOT EXISTS name ON migration TYPE string;
            DEFINE FIELD IF NOT EXISTS applied_at ON migration TYPE datetime DEFAULT time::now();
            DEFINE INDEX IF NOT EXISTS idx_migration_name ON migration FIELDS name UNIQUE;",
+        params!(),
     )
     .await?;
 
@@ -309,8 +322,11 @@ async fn run_migrations() -> Result<()> {
                 .and_then(|s| s.to_str())
                 .unwrap_or_default();
 
-            let check_sql = format!("SELECT * FROM migration WHERE name = '{}'", filename);
-            let existing = query(&check_sql).await?;
+            let existing = query(
+                "SELECT * FROM migration WHERE name = $name",
+                params!("name" => filename.to_string()),
+            )
+            .await?;
 
             if existing.is_empty() {
                 info!(file = %filename, "Applying migration");
@@ -318,10 +334,13 @@ async fn run_migrations() -> Result<()> {
                     AppError::Database(format!("Failed to read migration file {}: {}", filename, e))
                 })?;
 
-                query(&sql).await?;
+                query(&sql, params!()).await?;
 
-                let record_sql = format!("CREATE migration SET name = '{}'", filename);
-                query(&record_sql).await?;
+                query(
+                    "CREATE migration SET name = $name",
+                    params!("name" => filename.to_string()),
+                )
+                .await?;
 
                 info!(file = %filename, "Migration applied successfully");
             } else {
@@ -334,7 +353,7 @@ async fn run_migrations() -> Result<()> {
 }
 
 async fn seed_admin() -> Result<()> {
-    let rows = query("SELECT count() FROM user GROUP ALL").await?;
+    let rows = query("SELECT count() FROM user GROUP ALL", params!()).await?;
     let count = rows
         .first()
         .and_then(|v| v.get("count"))
@@ -344,10 +363,14 @@ async fn seed_admin() -> Result<()> {
     if count == 0 {
         let hash = bcrypt::hash("admin", 12)
             .map_err(|e| AppError::Auth(format!("Failed to hash seed password: {}", e)))?;
-        query(&format!(
-            "CREATE user SET email = 'admin@skpos.bg', name = 'Администратор', password_hash = '{}', is_active = true, is_super_admin = true",
-            hash.replace('\\', "\\\\").replace('\'', "\\'")
-        ))
+        query(
+            "CREATE user SET email = $email, name = $name, password_hash = $password_hash, is_active = true, is_super_admin = true",
+            params! {
+                "email" => "admin@skpos.bg",
+                "name" => "Администратор",
+                "password_hash" => hash,
+            },
+        )
         .await?;
         info!("Seeded default admin: admin@skpos.bg / admin (change the password!)");
     }

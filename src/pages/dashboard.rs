@@ -1,6 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Card, LoadingSpinner};
 use crate::models::Shift;
+use crate::params;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -22,22 +23,24 @@ async fn fetch_dashboard(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query};
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
 
     let shop_filter = match &shop_id {
-        Some(sid) => format!(" AND shop_id = type::record({})", sq(sid)),
-        None => String::new(),
+        Some(_) => " AND shop_id = type::record($shop_id)",
+        None => "",
     };
 
     let mut data = DashboardData::default();
 
-    let rows = query(&format!(
-        "SELECT count() AS cnt, math::sum(total) AS total FROM sale WHERE company_id = type::record({}) AND status = 'completed' AND kind = 'sale' AND merged_into_id = NONE AND created_at >= time::floor(time::now(), 1d){} GROUP ALL",
-        sq(&company_id), shop_filter
-    ))
+    let rows = query(
+        &format!(
+            "SELECT count() AS cnt, math::sum(total) AS total FROM sale WHERE company_id = type::record($company_id) AND status = 'completed' AND kind = 'sale' AND merged_into_id = NONE AND created_at >= time::floor(time::now(), 1d){} GROUP ALL",
+            shop_filter
+        ),
+        params! { "company_id" => company_id, "shop_id" => shop_id },
+    )
     .await
     .map_err(ServerFnError::new)?;
     if let Some(row) = rows.first() {
@@ -45,27 +48,27 @@ async fn fetch_dashboard(
         data.today_total = row.get("total").and_then(|v| v.as_f64()).unwrap_or(0.0);
     }
 
-    let rows = query(&format!(
-        "SELECT count() AS cnt FROM product WHERE company_id = type::record({}) AND is_active = true GROUP ALL",
-        sq(&company_id)
-    ))
+    let rows = query(
+        "SELECT count() AS cnt FROM product WHERE company_id = type::record($company_id) AND is_active = true GROUP ALL",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     data.products_count = rows.first().and_then(|r| r.get("cnt")).and_then(|v| v.as_i64()).unwrap_or(0);
 
-    let rows = query(&format!(
-        "SELECT count() AS cnt FROM customer WHERE company_id = type::record({}) GROUP ALL",
-        sq(&company_id)
-    ))
+    let rows = query(
+        "SELECT count() AS cnt FROM customer WHERE company_id = type::record($company_id) GROUP ALL",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     data.customers_count = rows.first().and_then(|r| r.get("cnt")).and_then(|v| v.as_i64()).unwrap_or(0);
 
     if let Some(sid) = &shop_id {
-        data.open_shift = fetch_one(&format!(
-            "SELECT * FROM shift WHERE shop_id = type::record({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
-            sq(sid)
-        ))
+        data.open_shift = fetch_one(
+            "SELECT * FROM shift WHERE shop_id = type::record($shop_id) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+            params!("shop_id" => sid.as_str()),
+        )
         .await
         .map_err(ServerFnError::new)?;
     }

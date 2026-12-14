@@ -1,7 +1,7 @@
 #![cfg(feature = "server")]
 
 use crate::db::query;
-use crate::db_helpers::sq;
+use crate::params;
 use dioxus::prelude::*;
 
 pub const SESSION_TTL_DAYS: i64 = 30;
@@ -37,12 +37,11 @@ fn new_token() -> String {
 /// Create a new session for the user and return its token.
 pub async fn issue(user_id: &str) -> Result<String, ServerFnError> {
     let token = new_token();
-    query(&format!(
-        "CREATE session SET token = {}, user_id = type::record({}), expires_at = time::now() + {}d, revoked = false",
-        sq(&token),
-        sq(user_id),
-        SESSION_TTL_DAYS
-    ))
+    let ttl = std::time::Duration::from_secs((SESSION_TTL_DAYS * 86400) as u64);
+    query(
+        "CREATE session SET token = $sess_token, user_id = type::record($user_id), expires_at = time::now() + $ttl, revoked = false",
+        params! { "sess_token" => token, "user_id" => user_id, "ttl" => ttl },
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(token)
@@ -53,10 +52,10 @@ pub async fn revoke(token: &str) -> Result<(), ServerFnError> {
     if token.is_empty() {
         return Ok(());
     }
-    query(&format!(
-        "UPDATE session SET revoked = true WHERE token = {}",
-        sq(token)
-    ))
+    query(
+        "UPDATE session SET revoked = true WHERE token = $sess_token",
+        params! { "sess_token" => token },
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())
@@ -68,10 +67,10 @@ pub async fn require_session(token: &str) -> Result<String, ServerFnError> {
     if token.is_empty() {
         return Err(ServerFnError::new("Неавтентикирана сесия (моля, влезте отново)."));
     }
-    let rows = query(&format!(
-        "SELECT user_id FROM session WHERE token = {} AND revoked = false AND expires_at > time::now() LIMIT 1",
-        sq(token)
-    ))
+    let rows = query(
+        "SELECT user_id FROM session WHERE token = $sess_token AND revoked = false AND expires_at > time::now() LIMIT 1",
+        params! { "sess_token" => token },
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -85,10 +84,10 @@ pub async fn require_session(token: &str) -> Result<String, ServerFnError> {
         })
         .ok_or_else(|| ServerFnError::new("Невалидна или изтекла сесия (моля, влезте отново)."))?;
 
-    let urows = query(&format!(
-        "SELECT is_active FROM ONLY type::record({})",
-        sq(&user_id)
-    ))
+    let urows = query(
+        "SELECT is_active FROM ONLY type::record($user_id)",
+        params!(user_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let active = urows
@@ -101,11 +100,11 @@ pub async fn require_session(token: &str) -> Result<String, ServerFnError> {
     }
 
     // Sliding expiration (best-effort)
-    let _ = query(&format!(
-        "UPDATE session SET expires_at = time::now() + {}d WHERE token = {}",
-        SESSION_TTL_DAYS,
-        sq(token)
-    ))
+    let ttl = std::time::Duration::from_secs((SESSION_TTL_DAYS * 86400) as u64);
+    let _ = query(
+        "UPDATE session SET expires_at = time::now() + $ttl WHERE token = $sess_token",
+        params! { "ttl" => ttl, "sess_token" => token },
+    )
     .await;
 
     Ok(user_id)

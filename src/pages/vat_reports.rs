@@ -1,6 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner};
 use crate::models::{VatJournalRow, VatReport, VatSummary};
+use crate::params;
 use dioxus::prelude::*;
 
 /// Bulgarian NRA (НАП) VAT reporting: sales journal (дневник на продажбите)
@@ -19,7 +20,6 @@ async fn fetch_vat_report(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::models::{round2, Sale, SaleLine};
     use crate::pages::reports::date_bounds;
     use crate::server::guard::require_permission;
@@ -28,25 +28,36 @@ async fn fetch_vat_report(
     require_permission(&user_id, &company_id, "reports.view").await?;
     let (from_dt, to_dt) = date_bounds(&from, &to)?;
 
-    let shop_filter = match (&shop_id, &group_id) {
-        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::record({})", sq(sid)),
-        (_, Some(gid)) if !gid.is_empty() => format!(
-            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record({}))",
-            sq(gid)
+    let (shop_filter, mut filter_params) = match (&shop_id, &group_id) {
+        (Some(sid), _) if !sid.is_empty() => (
+            " AND shop_id = type::record($shop_id)",
+            params! { "shop_id" => sid.as_str() },
         ),
-        _ => String::new(),
+        (_, Some(gid)) if !gid.is_empty() => (
+            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record($group_id))",
+            params! { "group_id" => gid.as_str() },
+        ),
+        _ => ("", params!()),
     };
-    let sales: Vec<Sale> = fetch_all(&format!(
-        "SELECT *, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM sale WHERE company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
-        sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
-    ))
+    filter_params.extend(params! { "company_id" => company_id, "from_dt" => from_dt, "to_dt" => to_dt });
+
+    let sales: Vec<Sale> = fetch_all(
+        &format!(
+            "SELECT *, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM sale WHERE company_id = type::record($company_id){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime($from_dt) AND created_at <= type::datetime($to_dt) ORDER BY created_at ASC",
+            shop_filter
+        ),
+        filter_params.clone(),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
-    let lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id IN (SELECT VALUE id FROM sale WHERE company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}))",
-        sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
-    ))
+    let lines: Vec<SaleLine> = fetch_all(
+        &format!(
+            "SELECT * FROM sale_line WHERE sale_id IN (SELECT VALUE id FROM sale WHERE company_id = type::record($company_id){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime($from_dt) AND created_at <= type::datetime($to_dt))",
+            shop_filter
+        ),
+        filter_params,
+    )
     .await
     .map_err(ServerFnError::new)?;
 

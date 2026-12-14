@@ -1,6 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, LoadingSpinner};
 use crate::models::{ReceiptData, Sale};
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -12,13 +13,15 @@ async fn fetch_invoice_data(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_one;
-    use crate::db_helpers::sq;
 
     let data = crate::pages::receipt::fetch_receipt(user_id, company_id, sale_id.clone()).await?;
     let original = match data.sale.original_sale_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(oid) => fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(oid)))
-            .await
-            .map_err(ServerFnError::new)?,
+        Some(oid) => fetch_one(
+            "SELECT * FROM ONLY type::record($oid)",
+            params!(oid),
+        )
+        .await
+        .map_err(ServerFnError::new)?,
         None => None,
     };
     Ok((data, original))

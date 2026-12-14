@@ -6,6 +6,7 @@ use crate::pages::customers::fetch_customers;
 use crate::pages::payments_api::{
     apply_advance, fetch_advances, record_advance, record_group_payment,
 };
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -17,23 +18,25 @@ pub async fn fetch_outstanding(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
 
     let today = crate::models::sofia_today();
 
-    let cond = match &customer_id {
-        Some(c) if !c.is_empty() => format!(" AND customer_id = type::record({})", sq(c)),
-        _ => String::new(),
+    let (cond, mut binds) = match &customer_id {
+        Some(c) if !c.is_empty() => (
+            " AND customer_id = type::record($customer_id)",
+            params! { "customer_id" => c.as_str() },
+        ),
+        _ => ("", params!()),
     };
+    binds.extend(params!(company_id));
     let sql = format!(
-        "SELECT id, number, kind, doc_type, customer_id, customer_id.name AS customer_name, total, paid_total, due_date, payment_status, created_at FROM sale WHERE company_id = type::record({}) AND status = 'completed' AND payment_status != 'paid' AND merged_into_id = NONE{} ORDER BY created_at ASC",
-        sq(&company_id),
+        "SELECT id, number, kind, doc_type, customer_id, customer_id.name AS customer_name, total, paid_total, due_date, payment_status, created_at FROM sale WHERE company_id = type::record($company_id) AND status = 'completed' AND payment_status != 'paid' AND merged_into_id = NONE{} ORDER BY created_at ASC",
         cond
     );
-    let rows: Vec<OutstandingRow> = fetch_all(&sql).await.map_err(ServerFnError::new)?;
+    let rows: Vec<OutstandingRow> = fetch_all(&sql, binds).await.map_err(ServerFnError::new)?;
     let rows = rows
         .into_iter()
         .map(|mut r| {
@@ -57,7 +60,6 @@ pub async fn record_payment(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query, transaction};
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::{Payment, Sale};
     use crate::server::guard::require_permission;
 
@@ -69,10 +71,13 @@ pub async fn record_payment(
         return Err(ServerFnError::new("Невалидна сума."));
     }
 
-    let sale: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
+    let sale: Sale = fetch_one(
+        "SELECT * FROM ONLY type::record($sale_id)",
+        params!(sale_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
     if sale.status != "completed" {
         return Err(ServerFnError::new("Документът не е завършен."));
     }
@@ -106,47 +111,52 @@ pub async fn record_payment(
         bank_account_bic: None,
         created_at: None,
     };
+    let (cust_sql, mut tx_params) = match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
+        Some(c) => (
+            "type::record($customer_id)",
+            params! { "customer_id" => c },
+        ),
+        None => ("NONE", params!()),
+    };
+    tx_params.extend(params! {
+        "sale_id" => sale_id,
+        "method" => payment.method,
+        "amount" => payment.amount,
+        "note" => payment.note.clone().filter(|s| !s.trim().is_empty()),
+        "new_paid" => new_paid,
+        "status" => status,
+    });
     let mut statements = vec![
         format!(
-            "CREATE payment SET sale_id = type::record({}), customer_id = {}, method = {}, amount = {}, note = {}, created_at = time::now()",
-            sq(&sale_id),
-            match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
-                Some(c) => format!("type::record({})", sq(c)),
-                None => "NONE".to_string(),
-            },
-            sq(&payment.method),
-            sq_f64(payment.amount),
-            sq_opt(&payment.note)
+            "CREATE payment SET sale_id = type::record($sale_id), customer_id = {}, method = $method, amount = $amount, note = $note, created_at = time::now()",
+            cust_sql
         ),
-        format!(
-            "UPDATE type::record({}) SET paid_total = {}, payment_status = {}",
-            sq(&sale_id),
-            sq_f64(new_paid),
-            sq(status)
-        ),
+        "UPDATE type::record($sale_id) SET paid_total = $new_paid, payment_status = $status".to_string(),
     ];
     // Касовите постъпления влизат в касовата книга на отворената смяна, освен
     // ако документът вече е от същата смяна (там се броят от X отчета).
     if method == "cash" && !shop_id.is_empty() {
-        let shifts = query(&format!(
-            "SELECT id, opened_at FROM shift WHERE shop_id = type::record({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
-            sq(&shop_id)
-        ))
+        let shifts = query(
+            "SELECT id, opened_at FROM shift WHERE shop_id = type::record($shop_id) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+            params!(shop_id),
+        )
         .await
         .map_err(ServerFnError::new)?;
         if let Some(shift) = shifts.first().and_then(|v| v.get("id")).and_then(|v| v.as_str()) {
             if sale.shift_id.as_deref() != Some(shift) {
-                statements.push(format!(
-                    "CREATE cash_move SET shift_id = type::record({}), kind = 'in', amount = {}, reason = {}, user_id = type::record({}), created_at = time::now()",
-                    sq(shift),
-                    sq_f64(amount),
-                    sq(&format!("Плащане по документ №{}", sale.number)),
-                    sq(&user_id)
-                ));
+                let reason = format!("Плащане по документ №{}", sale.number);
+                statements.push(
+                    "CREATE cash_move SET shift_id = type::record($shift_id), kind = 'in', amount = $amount, reason = $reason, user_id = type::record($user_id), created_at = time::now()".to_string(),
+                );
+                tx_params.extend(params! {
+                    "shift_id" => shift,
+                    "reason" => reason,
+                    "user_id" => user_id,
+                });
             }
         }
     }
-    transaction(statements).await.map_err(ServerFnError::new)?;
+    transaction(statements, tx_params).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -159,19 +169,24 @@ pub async fn fetch_supplier_outstanding(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    let cond = match &supplier_id {
-        Some(s) if !s.is_empty() => format!(" AND supplier_id = type::record({})", sq(s)),
-        _ => String::new(),
+    let (cond, mut binds) = match &supplier_id {
+        Some(s) if !s.is_empty() => (
+            " AND supplier_id = type::record($supplier_id)",
+            params! { "supplier_id" => s.as_str() },
+        ),
+        _ => ("", params!()),
     };
-    fetch_all(&format!(
-        "SELECT *, supplier_id.name AS supplier_name FROM purchase WHERE company_id = type::record({}) AND status = 'received' AND paid_total < total{} ORDER BY created_at ASC",
-        sq(&company_id),
-        cond
-    ))
+    binds.extend(params!(company_id));
+    fetch_all(
+        &format!(
+            "SELECT *, supplier_id.name AS supplier_name FROM purchase WHERE company_id = type::record($company_id) AND status = 'received' AND paid_total < total{} ORDER BY created_at ASC",
+            cond
+        ),
+        binds,
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -190,7 +205,6 @@ pub async fn record_supplier_payment(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_one, query, transaction};
-    use crate::db_helpers::{sq, sq_f64, sq_opt};
     use crate::models::{Purchase, SupplierPayment};
     use crate::server::guard::require_permission;
 
@@ -201,10 +215,10 @@ pub async fn record_supplier_payment(
     if !amount.is_finite() || amount <= 0.0 {
         return Err(ServerFnError::new("Невалидна сума."));
     }
-    let purchase: Purchase = fetch_one(&format!(
-        "SELECT * FROM ONLY type::record({})",
-        sq(&purchase_id)
-    ))
+    let purchase: Purchase = fetch_one(
+        "SELECT * FROM ONLY type::record($purchase_id)",
+        params!(purchase_id),
+    )
     .await
     .map_err(ServerFnError::new)?
     .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
@@ -224,10 +238,10 @@ pub async fn record_supplier_payment(
 
     let bank: (Option<String>, Option<String>, Option<String>) = match &bank_account_id {
         Some(b) if !b.is_empty() => {
-            let rows = query(&format!(
-                "SELECT name, iban, bic FROM ONLY type::record({})",
-                sq(b)
-            ))
+            let rows = query(
+                "SELECT name, iban, bic FROM ONLY type::record($bank_id)",
+                params! { "bank_id" => b.as_str() },
+            )
             .await
             .map_err(ServerFnError::new)?;
             let row = rows.first();
@@ -251,32 +265,38 @@ pub async fn record_supplier_payment(
         bank_account_iban: bank.1.clone(),
         created_at: None,
     };
-    let bank_id_part = match &bank_account_id {
-        Some(b) if !b.is_empty() => format!("bank_account_id = type::record({})", sq(b)),
-        _ => "bank_account_id = NONE".to_string(),
+    let (bank_id_part, mut tx_params) = match &bank_account_id {
+        Some(b) if !b.is_empty() => (
+            "bank_account_id = type::record($bank_account_id)",
+            params! { "bank_account_id" => b.as_str() },
+        ),
+        _ => ("bank_account_id = NONE", params!()),
     };
+    let (supplier_part, supplier_params) = match &payment.supplier_id {
+        Some(s) if !s.is_empty() => (
+            "type::record($supplier_id)",
+            params! { "supplier_id" => s.as_str() },
+        ),
+        _ => ("NONE", params!()),
+    };
+    tx_params.extend(supplier_params);
+    tx_params.extend(params! {
+        "purchase_id" => purchase_id,
+        "method" => method,
+        "amount" => amount,
+        "note" => payment.note.clone().filter(|s| !s.trim().is_empty()),
+        "bank_account_name" => payment.bank_account_name.clone().filter(|s| !s.trim().is_empty()),
+        "bank_account_iban" => payment.bank_account_iban.clone().filter(|s| !s.trim().is_empty()),
+        "new_paid" => crate::models::round2(purchase.paid_total + amount),
+    });
     let statements = vec![
         format!(
-            "CREATE supplier_payment SET purchase_id = type::record({}), supplier_id = {}, method = {}, amount = {}, note = {}, {}, bank_account_name = {}, bank_account_iban = {}, created_at = time::now()",
-            sq(&payment.purchase_id),
-            match &payment.supplier_id {
-                Some(s) if !s.is_empty() => format!("type::record({})", sq(s)),
-                _ => "NONE".to_string(),
-            },
-            sq(&payment.method),
-            sq_f64(payment.amount),
-            sq_opt(&payment.note),
-            bank_id_part,
-            sq_opt(&payment.bank_account_name),
-            sq_opt(&payment.bank_account_iban)
+            "CREATE supplier_payment SET purchase_id = type::record($purchase_id), supplier_id = {}, method = $method, amount = $amount, note = $note, {}, bank_account_name = $bank_account_name, bank_account_iban = $bank_account_iban, created_at = time::now()",
+            supplier_part, bank_id_part
         ),
-        format!(
-            "UPDATE type::record({}) SET paid_total = {}",
-            sq(&purchase_id),
-            sq_f64(crate::models::round2(purchase.paid_total + amount))
-        ),
+        "UPDATE type::record($purchase_id) SET paid_total = $new_paid".to_string(),
     ];
-    transaction(statements).await.map_err(ServerFnError::new)?;
+    transaction(statements, tx_params).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 

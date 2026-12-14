@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner, Modal};
 use crate::models::{Payment, Product, Sale, SaleLine, SaleLineInput};
 use crate::pages::sales_api::{merge_sales_into_invoice, update_sale, void_sale};
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,18 +10,24 @@ async fn fetch_sales(user_id: String, company_id: String, shop_id: Option<String
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    let shop_filter = match &shop_id {
-        Some(sid) => format!(" AND shop_id = type::record({})", sq(sid)),
-        None => String::new(),
+    let (shop_filter, mut binds) = match &shop_id {
+        Some(sid) => (
+            " AND shop_id = type::record($shop_id)",
+            params! { "shop_id" => sid.as_str() },
+        ),
+        None => ("", params!()),
     };
-    fetch_all(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM sale WHERE company_id = type::record({}){} ORDER BY created_at DESC LIMIT 100",
-        sq(&company_id), shop_filter
-    ))
+    binds.extend(params!(company_id));
+    fetch_all(
+        &format!(
+            "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM sale WHERE company_id = type::record($company_id){} ORDER BY created_at DESC LIMIT 100",
+            shop_filter
+        ),
+        binds,
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -34,29 +41,28 @@ async fn fetch_sale_detail(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    let sale: Sale = fetch_one(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM ONLY type::record({})",
-        sq(&sale_id)
-    ))
+    let sale: Sale = fetch_one(
+        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM ONLY type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?
     .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
 
-    let lines = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
-        sq(&sale_id)
-    ))
+    let lines = fetch_all(
+        "SELECT * FROM sale_line WHERE sale_id = type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
-    let payments = fetch_all(&format!(
-        "SELECT * FROM payment WHERE sale_id = type::record({})",
-        sq(&sale_id)
-    ))
+    let payments = fetch_all(
+        "SELECT * FROM payment WHERE sale_id = type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -69,35 +75,38 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "sale.return", "sale", &sale_id, "").await;
     use crate::db::{fetch_all, fetch_one, query, transaction_multi};
-    use crate::db_helpers::{sq, sq_f64};
+    use crate::db_helpers::bind_ref;
     use crate::models::record_key;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "pos.return").await?;
 
-    let original: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
+    let original: Sale = fetch_one(
+        "SELECT * FROM ONLY type::record($sale_id)",
+        params!(sale_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
 
     if original.kind != "sale" || original.status != "completed" {
         return Err(ServerFnError::new("Само завършена продажба може да бъде върната."));
     }
 
-    let lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
-        sq(&sale_id)
-    ))
+    let lines: Vec<SaleLine> = fetch_all(
+        "SELECT * FROM sale_line WHERE sale_id = type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if lines.is_empty() {
         return Err(ServerFnError::new("Продажбата няма редове."));
     }
 
-    let open_shift = fetch_one::<serde_json::Value>(&format!(
-        "SELECT id, register_id, opened_at FROM shift WHERE shop_id = type::record({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
-        sq(&original.shop_id)
-    ))
+    let open_shift = fetch_one::<serde_json::Value>(
+        "SELECT id, register_id, opened_at FROM shift WHERE shop_id = type::record($shop_id) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+        params! { "shop_id" => original.shop_id },
+    )
     .await
     .map_err(ServerFnError::new)?
     .ok_or_else(|| ServerFnError::new("Няма отворена смяна за обекта. Отворете смяна, за да върнете стока."))?;
@@ -122,50 +131,76 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
     } else {
         format!("Връщане по сметка №{}", original.number)
     };
+    let (cust_sql, mut tx_params) = match original.customer_id.as_deref().filter(|c| !c.is_empty()) {
+        Some(c) => (
+            "type::record($orig_customer_id)",
+            params! { "orig_customer_id" => c },
+        ),
+        None => ("NONE", params!()),
+    };
+    tx_params.extend(params! {
+        "company_id" => company_id,
+        "orig_shop_id" => original.shop_id,
+        "register_id" => register_id,
+        "shift_id" => shift_id,
+        "doc_type" => doc_type_val,
+        "user_id" => user_id,
+        "orig_sale_id" => sale_id,
+        "neg_subtotal" => -original.subtotal,
+        "neg_discount" => -original.discount_total,
+        "neg_total" => -original.total,
+        "neg_vat" => -original.vat_total,
+        "note" => note,
+        "counter_id" => format!("counter:{}", counter_key),
+    });
     let mut statements = vec![
-        format!("LET $num = (UPSERT counter:{} SET seq = (seq ?? 0) + 1 RETURN AFTER)[0].seq", counter_key),
+        "LET $num = (UPSERT type::record($counter_id) SET seq = (seq ?? 0) + 1 RETURN AFTER)[0].seq".to_string(),
         format!(
-            "LET $sale = (CREATE sale SET company_id = type::record({}), shop_id = type::record({}), register_id = type::record({}), shift_id = type::record({}), number = $num, kind = 'return', doc_type = {}, status = 'completed', customer_id = {}, user_id = type::record({}), original_sale_id = type::record({}), subtotal = {}, discount_total = {}, total = {}, vat_total = {}, paid_total = {}, payment_status = 'paid', note = {}, created_at = time::now() RETURN AFTER)[0].id",
-            sq(&company_id), sq(&original.shop_id), sq(&register_id), sq(&shift_id), sq(doc_type_val),
-            match original.customer_id.as_deref().filter(|c| !c.is_empty()) {
-                Some(c) => format!("type::record({})", sq(c)),
-                None => "NONE".to_string(),
-            },
-            sq(&user_id), sq(&sale_id),
-            sq_f64(-original.subtotal), sq_f64(-original.discount_total), sq_f64(-original.total),
-            sq_f64(-original.vat_total), sq_f64(-original.total), sq(&note)
+            "LET $sale = (CREATE sale SET company_id = type::record($company_id), shop_id = type::record($orig_shop_id), register_id = type::record($register_id), shift_id = type::record($shift_id), number = $num, kind = 'return', doc_type = $doc_type, status = 'completed', customer_id = {}, user_id = type::record($user_id), original_sale_id = type::record($orig_sale_id), subtotal = $neg_subtotal, discount_total = $neg_discount, total = $neg_total, vat_total = $neg_vat, paid_total = $neg_total, payment_status = 'paid', note = $note, created_at = time::now() RETURN AFTER)[0].id",
+            cust_sql
         ),
     ];
 
-    for line in &lines {
+    for (j, line) in lines.iter().enumerate() {
+        let (prod_sql, prod_bind) = match line.product_id.as_deref().filter(|p| !p.is_empty()) {
+            Some(p) => (format!("type::record($l{j}_product_id)"), Some(p.to_string())),
+            None => ("NONE".to_string(), None),
+        };
+        let norm_mode = crate::pricing::normalize_mode(&line.discount_mode);
         statements.push(format!(
-            "CREATE sale_line SET sale_id = $sale, product_id = {}, product_name = {}, qty = {}, unit_price = {}, discount_pct = {}, discount_mode = {}, vat_rate = {}, net_amount = {}, vat_amount = {}, total = {}",
-            match line.product_id.as_deref().filter(|p| !p.is_empty()) {
-                Some(p) => format!("type::record({})", sq(p)),
-                None => "NONE".to_string(),
-            },
-            sq(&line.product_name), sq_f64(-line.qty), sq_f64(line.unit_price),
-            sq_f64(line.discount_pct), sq(&crate::pricing::normalize_mode(&line.discount_mode)), sq_f64(line.vat_rate),
-            sq_f64(-line.net_amount), sq_f64(-line.vat_amount), sq_f64(-line.total)
+            "CREATE sale_line SET sale_id = $sale, product_id = {prod_sql}, product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net_amount, vat_amount = $l{j}_vat_amount, total = $l{j}_total"
         ));
+        tx_params.push((format!("l{j}_product_name"), bind_ref(&line.product_name)));
+        tx_params.push((format!("l{j}_qty"), bind_ref(&(-line.qty))));
+        tx_params.push((format!("l{j}_unit_price"), bind_ref(&line.unit_price)));
+        tx_params.push((format!("l{j}_discount_pct"), bind_ref(&line.discount_pct)));
+        tx_params.push((format!("l{j}_discount_mode"), bind_ref(&norm_mode)));
+        tx_params.push((format!("l{j}_vat_rate"), bind_ref(&line.vat_rate)));
+        tx_params.push((format!("l{j}_net_amount"), bind_ref(&(-line.net_amount))));
+        tx_params.push((format!("l{j}_vat_amount"), bind_ref(&(-line.vat_amount))));
+        tx_params.push((format!("l{j}_total"), bind_ref(&(-line.total))));
 
         if let Some(pid) = line.product_id.as_deref().filter(|p| !p.is_empty()) {
-            let prod = query(&format!(
-                "SELECT track_stock, is_service FROM ONLY type::record({})",
-                sq(pid)
-            ))
+            if let Some(p) = prod_bind {
+                tx_params.push((format!("l{j}_product_id"), bind_ref(&p)));
+            }
+            let prod = query(
+                "SELECT track_stock, is_service FROM ONLY type::record($pid)",
+                params! { "pid" => pid },
+            )
             .await
             .map_err(ServerFnError::new)?;
             let tracked = prod.first().and_then(|v| v.get("track_stock")).and_then(|v| v.as_bool()).unwrap_or(false)
                 && !prod.first().and_then(|v| v.get("is_service")).and_then(|v| v.as_bool()).unwrap_or(false);
             if tracked {
-                let stock_key = format!("{}_{}", shop_key, record_key(pid));
+                let stock_id = format!("stock:{}_{}", shop_key, record_key(pid));
                 statements.push(format!(
-                    "UPSERT stock:{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) + {}",
-                    stock_key, sq(&original.shop_id), sq(pid), sq_f64(line.qty)
+                    "UPSERT type::record($l{j}_stock_id) SET shop_id = type::record($orig_shop_id), product_id = type::record($l{j}_product_id), qty = (qty ?? 0) + $l{j}_stock_qty"
                 ));
+                tx_params.push((format!("l{j}_stock_id"), bind_ref(&stock_id)));
+                tx_params.push((format!("l{j}_stock_qty"), bind_ref(&line.qty)));
                 // Връщаме в партида (най-новата или нова) — включва stock_move с batch_id.
-                let bstmts = crate::pages::stock::batch_restock_statements(
+                let (bstmts, bparams) = crate::pages::stock::batch_restock_statements(
                     user_id.clone(),
                     company_id.clone(),
                     original.shop_id.clone(),
@@ -173,25 +208,25 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
                     line.qty,
                     "return".to_string(),
                     "$sale".to_string(),
+                    &format!("l{j}_restock"),
                 )
                 .await
                 .map_err(ServerFnError::new)?;
                 statements.extend(bstmts);
+                tx_params.extend(bparams);
             }
         }
     }
 
-    statements.push(format!(
-        "CREATE payment SET sale_id = $sale, method = 'cash', amount = {}, created_at = time::now()",
-        sq_f64(-original.total)
-    ));
-    statements.push(format!(
-        "UPDATE type::record({}) SET status = 'returned'",
-        sq(&sale_id)
-    ));
+    statements.push(
+        "CREATE payment SET sale_id = $sale, method = 'cash', amount = $neg_total, created_at = time::now()".to_string(),
+    );
+    statements.push(
+        "UPDATE type::record($orig_sale_id) SET status = 'returned'".to_string(),
+    );
     statements.push("SELECT * FROM ONLY $sale".to_string());
 
-    let results = transaction_multi(statements).await.map_err(ServerFnError::new)?;
+    let results = transaction_multi(statements, tx_params).await.map_err(ServerFnError::new)?;
     let sale_row = results
         .last()
         .and_then(|r| r.first())
@@ -200,10 +235,10 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
         .map_err(|e| ServerFnError::new(format!("Parse error: {}", e)))?;
     if orig_is_invoice {
         let inv = format!("{:010}", sale.number);
-        query(&format!(
-            "UPDATE type::record({}) SET invoice_number = {}",
-            sq(sale.id.as_deref().unwrap_or_default()), sq(&inv)
-        ))
+        query(
+            "UPDATE type::record($id) SET invoice_number = $inv",
+            params! { "id" => sale.id.as_deref().unwrap_or_default(), "inv" => inv },
+        )
         .await
         .map_err(ServerFnError::new)?;
         sale.invoice_number = Some(inv);

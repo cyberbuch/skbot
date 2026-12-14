@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner};
 use crate::components::forms::TextArea;
 use crate::models::Setting;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,14 +10,13 @@ async fn fetch_settings(user_id: String, company_id: String) -> Result<Vec<Setti
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM setting WHERE company_id = type::record({})",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT * FROM setting WHERE company_id = type::record($company_id)",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -27,7 +27,6 @@ async fn save_setting(user_id: String, company_id: String, key: String, value: S
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "settings.save", "setting", &key, "").await;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::models::record_key;
     use crate::server::guard::require_permission;
 
@@ -36,11 +35,15 @@ async fn save_setting(user_id: String, company_id: String, key: String, value: S
     if !allowed.contains(&key.as_str()) {
         return Err(ServerFnError::new("Непозволен ключ за настройка."));
     }
-    query(&format!(
-        "UPSERT setting:{} SET company_id = type::record({}), key = {}, value = {}",
-        format!("{}_{}", record_key(&company_id), key),
-        sq(&company_id), sq(&key), sq(&value)
-    ))
+    query(
+        "UPSERT type::record($id) SET company_id = type::record($company_id), key = $key, value = $value",
+        params! {
+            "id" => format!("setting:{}_{}", record_key(&company_id), key),
+            "company_id" => company_id,
+            "key" => key,
+            "value" => value,
+        },
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())

@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, Modal};
 use crate::components::forms::TextInput;
 use crate::models::Unit;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,14 +10,13 @@ pub async fn fetch_units(user_id: String, company_id: String) -> Result<Vec<Unit
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM unit WHERE company_id = type::record({}) ORDER BY name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT * FROM unit WHERE company_id = type::record($company_id) ORDER BY name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -32,22 +32,23 @@ async fn save_unit(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
     if name.trim().is_empty() || short_name.trim().is_empty() {
         return Err(ServerFnError::new("Име и съкращение са задължителни."));
     }
-    let fields = format!(
-        "company_id = type::record({}), name = {}, short_name = {}",
-        sq(&company_id), sq(&name), sq(&short_name)
-    );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE unit SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            "UPDATE type::record($id) SET company_id = type::record($company_id), name = $name, short_name = $short_name",
+            params! { "id" => id, "company_id" => company_id, "name" => name, "short_name" => short_name },
+        ),
+        None => (
+            "CREATE unit SET company_id = type::record($company_id), name = $name, short_name = $short_name",
+            params! { "company_id" => company_id, "name" => name, "short_name" => short_name },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -56,20 +57,19 @@ async fn delete_unit(user_id: String, company_id: String, id: String) -> Result<
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
-    let used = query(&format!(
-        "SELECT id FROM product WHERE unit_id = type::record({}) LIMIT 1",
-        sq(&id)
-    ))
+    let used = query(
+        "SELECT id FROM product WHERE unit_id = type::record($id) LIMIT 1",
+        params!(id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if !used.is_empty() {
         return Err(ServerFnError::new("Мерната единица се използва от продукти."));
     }
-    query(&format!("DELETE type::record({})", sq(&id)))
+    query("DELETE type::record($id)", params!(id))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

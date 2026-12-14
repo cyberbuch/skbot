@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, Modal};
 use crate::components::forms::TextInput;
 use crate::models::Category;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,14 +10,13 @@ pub async fn fetch_categories(user_id: String, company_id: String) -> Result<Vec
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM category WHERE company_id = type::record({}) ORDER BY sort_order ASC, name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT * FROM category WHERE company_id = type::record($company_id) ORDER BY sort_order ASC, name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -32,22 +32,23 @@ async fn save_category(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
     if name.trim().is_empty() {
         return Err(ServerFnError::new("Името е задължително."));
     }
-    let fields = format!(
-        "company_id = type::record({}), name = {}, sort_order = {}",
-        sq(&company_id), sq(&name), sort_order
-    );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE category SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            "UPDATE type::record($id) SET company_id = type::record($company_id), name = $name, sort_order = $sort_order",
+            params! { "id" => id, "company_id" => company_id, "name" => name, "sort_order" => sort_order },
+        ),
+        None => (
+            "CREATE category SET company_id = type::record($company_id), name = $name, sort_order = $sort_order",
+            params! { "company_id" => company_id, "name" => name, "sort_order" => sort_order },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -56,20 +57,19 @@ async fn delete_category(user_id: String, company_id: String, id: String) -> Res
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
-    let used = query(&format!(
-        "SELECT id FROM product WHERE category_id = type::record({}) LIMIT 1",
-        sq(&id)
-    ))
+    let used = query(
+        "SELECT id FROM product WHERE category_id = type::record($id) LIMIT 1",
+        params!(id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if !used.is_empty() {
         return Err(ServerFnError::new("Категорията се използва от продукти."));
     }
-    query(&format!("DELETE type::record({})", sq(&id)))
+    query("DELETE type::record($id)", params!(id))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

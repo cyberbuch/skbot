@@ -3,6 +3,7 @@ use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::{SelectInput, TextInput};
 use crate::models::Customer;
 use crate::pages::price_list_api::{fetch_customer_groups, fetch_price_lists};
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -10,14 +11,13 @@ pub async fn fetch_customers(user_id: String, company_id: String) -> Result<Vec<
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT *, group_id.name AS group_name, price_list_id.name AS price_list_name, math::sum((SELECT VALUE total - paid_total FROM sale WHERE customer_id = $parent.id AND status = 'completed' AND payment_status != 'paid' AND merged_into_id = NONE)) AS balance FROM customer WHERE company_id = type::record({}) ORDER BY name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT *, group_id.name AS group_name, price_list_id.name AS price_list_name, math::sum((SELECT VALUE total - paid_total FROM sale WHERE customer_id = $parent.id AND status = 'completed' AND payment_status != 'paid' AND merged_into_id = NONE)) AS balance FROM customer WHERE company_id = type::record($company_id) ORDER BY name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -41,7 +41,6 @@ async fn save_customer(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "customers.manage").await?;
@@ -55,26 +54,57 @@ async fn save_customer(
         crate::validate::validate_vat_number(vat).map_err(ServerFnError::new)?;
     }
 
-    let group_part = match &group_id {
-        Some(g) if !g.is_empty() => format!("group_id = type::record({})", sq(g)),
-        _ => "group_id = NONE".to_string(),
+    let group_id = group_id.filter(|g| !g.is_empty());
+    let group_part = match group_id {
+        Some(_) => "group_id = type::record($group_id)",
+        None => "group_id = NONE",
     };
-    let list_part = match &price_list_id {
-        Some(l) if !l.is_empty() => format!("price_list_id = type::record({})", sq(l)),
-        _ => "price_list_id = NONE".to_string(),
+    let price_list_id = price_list_id.filter(|l| !l.is_empty());
+    let list_part = match price_list_id {
+        Some(_) => "price_list_id = type::record($price_list_id)",
+        None => "price_list_id = NONE",
     };
     let discount_mode = crate::pricing::normalize_mode(&discount_mode);
     let fields = format!(
-        "company_id = type::record({}), name = {}, eik = {}, vat_number = {}, phone = {}, email = {}, address = {}, {}, {}, discount_pct = {}, discount_mode = {}, is_active = true",
-        sq(&company_id), sq(&name), sq_opt(&eik), sq_opt(&vat_number),
-        sq_opt(&phone), sq_opt(&email), sq_opt(&address), group_part, list_part,
-        crate::db_helpers::sq_f64(discount_pct), sq(&discount_mode)
+        "company_id = type::record($company_id), name = $name, eik = $eik, vat_number = $vat_number, phone = $phone, email = $email, address = $address, {}, {}, discount_pct = $discount_pct, discount_mode = $discount_mode, is_active = true",
+        group_part, list_part
     );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE customer SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            format!("UPDATE type::record($id) SET {}", fields),
+            params! {
+                "id" => id,
+                "company_id" => company_id,
+                "group_id" => group_id,
+                "price_list_id" => price_list_id,
+                "name" => name,
+                "eik" => eik.clone().filter(|s| !s.trim().is_empty()),
+                "vat_number" => vat_number.clone().filter(|s| !s.trim().is_empty()),
+                "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+                "email" => email.clone().filter(|s| !s.trim().is_empty()),
+                "address" => address.clone().filter(|s| !s.trim().is_empty()),
+                "discount_pct" => discount_pct,
+                "discount_mode" => discount_mode,
+            },
+        ),
+        None => (
+            format!("CREATE customer SET {}", fields),
+            params! {
+                "company_id" => company_id,
+                "group_id" => group_id,
+                "price_list_id" => price_list_id,
+                "name" => name,
+                "eik" => eik.clone().filter(|s| !s.trim().is_empty()),
+                "vat_number" => vat_number.clone().filter(|s| !s.trim().is_empty()),
+                "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+                "email" => email.clone().filter(|s| !s.trim().is_empty()),
+                "address" => address.clone().filter(|s| !s.trim().is_empty()),
+                "discount_pct" => discount_pct,
+                "discount_mode" => discount_mode,
+            },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(&sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 

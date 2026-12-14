@@ -1,4 +1,5 @@
 use crate::auth::{CURRENT_COMPANY_ID, sess_token};
+use crate::params;
 use dioxus::prelude::*;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
@@ -23,7 +24,6 @@ pub async fn fetch_audit(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     // Only users with users.manage (or super admin) may read the audit log.
@@ -32,12 +32,12 @@ pub async fn fetch_audit(
     let mut sql = String::from(
         "SELECT id, at, user_id.name AS user_name, company_id.name AS company_name, action, entity, entity_id, details FROM audit",
     );
-    let mut conds: Vec<String> = vec![];
+    let mut conds: Vec<&str> = vec![];
     if !company_id.is_empty() {
-        conds.push(format!("company_id = type::record({})", sq(&company_id)));
+        conds.push("company_id = type::record($company_id)");
     }
     if !action_filter.trim().is_empty() {
-        conds.push(format!("action CONTAINS {}", sq(&action_filter.trim())));
+        conds.push("action CONTAINS $action_filter");
     }
     if !conds.is_empty() {
         sql.push_str(" WHERE ");
@@ -45,7 +45,12 @@ pub async fn fetch_audit(
     }
     sql.push_str(" ORDER BY at DESC LIMIT 300");
 
-    fetch_all(&sql).await.map_err(ServerFnError::new)
+    fetch_all(
+        &sql,
+        params! { "company_id" => company_id, "action_filter" => action_filter.trim() },
+    )
+    .await
+    .map_err(ServerFnError::new)
 }
 
 #[component]

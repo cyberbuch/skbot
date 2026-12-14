@@ -1,17 +1,17 @@
 #![cfg(feature = "server")]
 
 use crate::db::query;
-use crate::db_helpers::sq;
+use crate::params;
 use dioxus::prelude::*;
 
 async fn super_admin(user_id: &str) -> Result<bool, ServerFnError> {
     if user_id.is_empty() {
         return Ok(false);
     }
-    let rows = query(&format!(
-        "SELECT is_super_admin, is_active FROM ONLY type::record({})",
-        sq(user_id)
-    ))
+    let rows = query(
+        "SELECT is_super_admin, is_active FROM ONLY type::record($user_id)",
+        params!(user_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -35,11 +35,10 @@ pub async fn require_member(user_id: &str, company_id: &str) -> Result<(), Serve
     if super_admin(user_id).await? {
         return Ok(());
     }
-    let rows = query(&format!(
-        "SELECT id FROM user_company_role WHERE user_id = type::record({}) AND company_id = type::record({}) LIMIT 1",
-        sq(user_id),
-        sq(company_id)
-    ))
+    let rows = query(
+        "SELECT id FROM user_company_role WHERE user_id = type::record($user_id) AND company_id = type::record($company_id) LIMIT 1",
+        params!(user_id, company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -60,11 +59,10 @@ pub async fn require_permission(
     }
     require_member(user_id, company_id).await?;
 
-    let rows = query(&format!(
-        "SELECT role_id FROM user_company_role WHERE user_id = type::record({}) AND company_id = type::record({}) LIMIT 1",
-        sq(user_id),
-        sq(company_id)
-    ))
+    let rows = query(
+        "SELECT role_id FROM user_company_role WHERE user_id = type::record($user_id) AND company_id = type::record($company_id) LIMIT 1",
+        params!(user_id, company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -78,10 +76,10 @@ pub async fn require_permission(
         return Err(ServerFnError::new("Нямате назначена роля в тази фирма."));
     }
 
-    let role_rows = query(&format!(
-        "SELECT permissions FROM ONLY type::record({})",
-        sq(role_id)
-    ))
+    let role_rows = query(
+        "SELECT permissions FROM ONLY type::record($role_id)",
+        params!(role_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 

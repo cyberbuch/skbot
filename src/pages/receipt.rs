@@ -1,6 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, LoadingSpinner};
 use crate::models::{FiscalConfig, ReceiptData};
+use crate::params;
 use dioxus::prelude::*;
 
 /// POST JSON to the local fiscal-agent from the browser (web build only).
@@ -90,57 +91,62 @@ pub async fn fetch_receipt(user_id: String, company_id: String, sale_id: String)
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
 
-    let sale: crate::models::Sale = fetch_one(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM ONLY type::record({})",
-        sq(&sale_id)
-    ))
+    let sale: crate::models::Sale = fetch_one(
+        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM ONLY type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?
     .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
 
-    let lines = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
-        sq(&sale_id)
-    ))
+    let lines = fetch_all(
+        "SELECT * FROM sale_line WHERE sale_id = type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
-    let payments = fetch_all(&format!(
-        "SELECT * FROM payment WHERE sale_id = type::record({})",
-        sq(&sale_id)
-    ))
+    let payments = fetch_all(
+        "SELECT * FROM payment WHERE sale_id = type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
-    let company = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&company_id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .unwrap_or_default();
+    let company = fetch_one(
+        "SELECT * FROM ONLY type::record($company_id)",
+        params!(company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .unwrap_or_default();
 
-    let shop = fetch_one(&format!(
-        "SELECT * FROM ONLY type::record({})",
-        sq(&sale.shop_id)
-    ))
+    let shop = fetch_one(
+        "SELECT * FROM ONLY type::record($shop_id)",
+        params!("shop_id" => sale.shop_id),
+    )
     .await
     .map_err(ServerFnError::new)?
     .unwrap_or_default();
 
     let customer = match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
-        Some(cid) => fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(cid)))
-            .await
-            .map_err(ServerFnError::new)?,
+        Some(cid) => fetch_one(
+            "SELECT * FROM ONLY type::record($cid)",
+            params!(cid),
+        )
+        .await
+        .map_err(ServerFnError::new)?,
         None => None,
     };
 
-    let settings: Vec<crate::models::Setting> = fetch_all(&format!(
-        "SELECT * FROM setting WHERE company_id = type::record({}) AND (key = 'receipt_header' OR key = 'receipt_footer')",
-        sq(&company_id)
-    ))
+    let settings: Vec<crate::models::Setting> = fetch_all(
+        "SELECT * FROM setting WHERE company_id = type::record($company_id) AND (key = 'receipt_header' OR key = 'receipt_footer')",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 

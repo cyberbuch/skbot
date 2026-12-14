@@ -1,6 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner};
 use crate::models::{AiScanLine, AiScanResult, Product, PurchaseLineInput};
+use crate::params;
 use dioxus::prelude::*;
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -120,7 +121,6 @@ pub async fn ai_scan_document(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
@@ -142,10 +142,10 @@ pub async fn ai_scan_document(
     }
 
     let key = {
-        let rows = query(&format!(
-            "SELECT * FROM setting WHERE company_id = type::record({}) AND key = 'mistral_api_key' LIMIT 1",
-            sq(&company_id)
-        ))
+        let rows = query(
+            "SELECT * FROM setting WHERE company_id = type::record($company_id) AND key = 'mistral_api_key' LIMIT 1",
+            params!(company_id),
+        )
         .await
         .map_err(ServerFnError::new)?;
         rows.first()
@@ -254,12 +254,11 @@ async fn enrich_scan(
     r: &mut AiScanResult,
 ) -> Result<(), ServerFnError> {
     use crate::db::{fetch_all, query};
-    use crate::db_helpers::sq;
 
-    let prods: Vec<Product> = fetch_all(&format!(
-        "SELECT id, name, sku, barcode FROM product WHERE company_id = type::record({}) AND is_active = true",
-        sq(company_id)
-    ))
+    let prods: Vec<Product> = fetch_all(
+        "SELECT id, name, sku, barcode FROM product WHERE company_id = type::record($company_id) AND is_active = true",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -275,11 +274,10 @@ async fn enrich_scan(
             })
             .and_then(|p| p.id.clone());
         if pid.is_none() {
-            let rows = query(&format!(
-                "SELECT product_id FROM scanned_name WHERE company_id = type::record({}) AND string::lowercase(scanned) = {} AND product_id != NONE LIMIT 1",
-                sq(company_id),
-                sq(line.description.trim())
-            ))
+            let rows = query(
+                "SELECT product_id FROM scanned_name WHERE company_id = type::record($company_id) AND string::lowercase(scanned) = $desc AND product_id != NONE LIMIT 1",
+                params! { "company_id" => company_id, "desc" => line.description.trim() },
+            )
             .await
             .map_err(ServerFnError::new)?;
             pid = rows.first()
@@ -298,29 +296,27 @@ async fn enrich_scan(
     r.unmatched = unmatched.clone();
 
     for sc in &unmatched {
-        let existing = query(&format!(
-            "SELECT id FROM scanned_name WHERE company_id = type::record({}) AND string::lowercase(scanned) = {} LIMIT 1",
-            sq(company_id),
-            sq(&sc.to_lowercase())
-        ))
+        let existing = query(
+            "SELECT id FROM scanned_name WHERE company_id = type::record($company_id) AND string::lowercase(scanned) = $word LIMIT 1",
+            params! { "company_id" => company_id, "word" => sc.to_lowercase() },
+        )
         .await
         .map_err(ServerFnError::new)?;
         if existing.is_empty() {
-            query(&format!(
-                "CREATE scanned_name SET company_id = type::record({}), scanned = {}, product_id = NONE, hits = 0, created_at = time::now()",
-                sq(company_id),
-                sq(sc)
-            ))
+            query(
+                "CREATE scanned_name SET company_id = type::record($company_id), scanned = $scanned, product_id = NONE, hits = 0, created_at = time::now()",
+                params! { "company_id" => company_id, "scanned" => sc.as_str() },
+            )
             .await
             .map_err(ServerFnError::new)?;
         }
     }
 
     let eik_digits: String = r.counterpart_eik.chars().filter(|c| c.is_ascii_digit()).collect();
-    let sups: Vec<crate::models::Supplier> = fetch_all(&format!(
-        "SELECT * FROM supplier WHERE company_id = type::record({})",
-        sq(company_id)
-    ))
+    let sups: Vec<crate::models::Supplier> = fetch_all(
+        "SELECT * FROM supplier WHERE company_id = type::record($company_id)",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let mut sup_id: Option<String> = None;
@@ -361,14 +357,16 @@ async fn enrich_scan(
                 Err(e) => vies_msg = format!("VIES: {}", e),
             }
         }
-        let created = query(&format!(
-            "CREATE supplier SET company_id = type::record({}), name = {}, eik = {}, vat_number = {}, address = {}, is_active = true",
-            sq(company_id),
-            sq(&name),
-            sq(&eik_digits),
-            sq(&vat_for_vies),
-            sq(&addr)
-        ))
+        let created = query(
+            "CREATE supplier SET company_id = type::record($company_id), name = $name, eik = $eik, vat_number = $vat_number, address = $address, is_active = true",
+            params! {
+                "company_id" => company_id,
+                "name" => name,
+                "eik" => eik_digits,
+                "vat_number" => vat_for_vies,
+                "address" => addr,
+            },
+        )
         .await
         .map_err(ServerFnError::new)?;
         sup_id = created
@@ -390,13 +388,12 @@ pub async fn fetch_scanned_names(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT *, product_id.name AS product_name FROM scanned_name WHERE company_id = type::record({}) ORDER BY hits DESC, scanned ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT *, product_id.name AS product_name FROM scanned_name WHERE company_id = type::record($company_id) ORDER BY hits DESC, scanned ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -411,18 +408,20 @@ pub async fn bind_scanned_name(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
     require_permission(&user_id, &company_id, "catalog.manage").await?;
-    let pid = match &product_id {
-        Some(p) if !p.is_empty() => format!("type::record({})", sq(p)),
-        _ => "NONE".to_string(),
+    let (pid_sql, mut binds) = match &product_id {
+        Some(p) if !p.is_empty() => (
+            "type::record($product_id)",
+            params! { "product_id" => p.as_str() },
+        ),
+        _ => ("NONE", params!()),
     };
-    query(&format!(
-        "UPDATE type::record({}) SET product_id = {}",
-        sq(&id),
-        pid
-    ))
+    binds.extend(params!(id));
+    query(
+        &format!("UPDATE type::record($id) SET product_id = {}", pid_sql),
+        binds,
+    )
     .await
     .map_err(ServerFnError::new)?;
     Ok(())

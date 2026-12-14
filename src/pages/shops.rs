@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, Modal};
 use crate::components::forms::{SelectInput, TextInput};
 use crate::models::{Register, Shop, ShopGroup, SHOP_MODES};
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,14 +10,13 @@ pub async fn fetch_shop_groups(user_id: String, company_id: String) -> Result<Ve
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM shop_group WHERE company_id = type::record({}) AND is_active = true ORDER BY sort_order ASC, name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT * FROM shop_group WHERE company_id = type::record($company_id) AND is_active = true ORDER BY sort_order ASC, name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -34,22 +34,34 @@ async fn save_shop_group(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "shop_group.save", "shop_group", "", "").await;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "shops.manage").await?;
     if name.trim().is_empty() {
         return Err(ServerFnError::new("Името на групата е задължително."));
     }
-    let fields = format!(
-        "company_id = type::record({}), name = {}, description = {}, sort_order = {}, is_active = true",
-        sq(&company_id), sq(&name), sq_opt(&description), sort_order
-    );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE shop_group SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            "UPDATE type::record($id) SET company_id = type::record($company_id), name = $name, description = $description, sort_order = $sort_order, is_active = true",
+            params! {
+                "id" => id,
+                "company_id" => company_id,
+                "name" => name,
+                "description" => description.clone().filter(|s| !s.trim().is_empty()),
+                "sort_order" => sort_order,
+            },
+        ),
+        None => (
+            "CREATE shop_group SET company_id = type::record($company_id), name = $name, description = $description, sort_order = $sort_order, is_active = true",
+            params! {
+                "company_id" => company_id,
+                "name" => name,
+                "description" => description.clone().filter(|s| !s.trim().is_empty()),
+                "sort_order" => sort_order,
+            },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -59,22 +71,24 @@ async fn delete_shop_group(user_id: String, company_id: String, id: String) -> R
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "shop_group.delete", "shop_group", &id, "").await;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "shops.manage").await?;
-    let used = query(&format!(
-        "SELECT id FROM shop WHERE group_id = type::record({}) AND is_active = true LIMIT 1",
-        sq(&id)
-    ))
+    let used = query(
+        "SELECT id FROM shop WHERE group_id = type::record($id) AND is_active = true LIMIT 1",
+        params!(id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if !used.is_empty() {
         return Err(ServerFnError::new("Групата има обекти. Първо ги преместете в друга група."));
     }
-    query(&format!("UPDATE type::record({}) SET is_active = false", sq(&id)))
-        .await
-        .map_err(ServerFnError::new)?;
+    query(
+        "UPDATE type::record($id) SET is_active = false",
+        params!(id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -83,14 +97,13 @@ pub async fn fetch_shops(user_id: String, company_id: String) -> Result<Vec<Shop
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT *, group_id.name AS group_name FROM shop WHERE company_id = type::record({}) ORDER BY name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT *, group_id.name AS group_name FROM shop WHERE company_id = type::record($company_id) ORDER BY name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -111,7 +124,6 @@ async fn save_shop(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "shop.save", "shop", "", "").await;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "shops.manage").await?;
@@ -122,20 +134,44 @@ async fn save_shop(
         return Err(ServerFnError::new("Невалиден тип обект."));
     }
 
-    let group_part = match group_id.as_deref().filter(|g| !g.is_empty()) {
-        Some(g) => format!("group_id = type::record({})", sq(g)),
-        None => "group_id = NONE".to_string(),
+    let group_id = group_id.filter(|g| !g.is_empty());
+    let group_part = match group_id {
+        Some(_) => "group_id = type::record($group_id)",
+        None => "group_id = NONE",
     };
     let fields = format!(
-        "company_id = type::record({}), {}, name = {}, address = {}, city = {}, phone = {}, mode = {}, is_active = true",
-        sq(&company_id), group_part, sq(&name), sq_opt(&address), sq_opt(&city), sq_opt(&phone), sq(&mode)
+        "company_id = type::record($company_id), {}, name = $name, address = $address, city = $city, phone = $phone, mode = $mode, is_active = true",
+        group_part
     );
 
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE shop SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            format!("UPDATE type::record($id) SET {}", fields),
+            params! {
+                "id" => id,
+                "company_id" => company_id,
+                "group_id" => group_id,
+                "name" => name,
+                "address" => address.clone().filter(|s| !s.trim().is_empty()),
+                "city" => city.clone().filter(|s| !s.trim().is_empty()),
+                "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+                "mode" => mode,
+            },
+        ),
+        None => (
+            format!("CREATE shop SET {}", fields),
+            params! {
+                "company_id" => company_id,
+                "group_id" => group_id,
+                "name" => name,
+                "address" => address.clone().filter(|s| !s.trim().is_empty()),
+                "city" => city.clone().filter(|s| !s.trim().is_empty()),
+                "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+                "mode" => mode,
+            },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(&sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -144,13 +180,15 @@ async fn toggle_shop_active(user_id: String, company_id: String, id: String, act
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "shops.manage").await?;
-    query(&format!("UPDATE type::record({}) SET is_active = {}", sq(&id), active))
-        .await
-        .map_err(ServerFnError::new)?;
+    query(
+        "UPDATE type::record($id) SET is_active = $active",
+        params!(id, active),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -159,14 +197,13 @@ pub async fn fetch_registers(user_id: String, company_id: String, shop_id: Strin
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM register WHERE shop_id = type::record({}) ORDER BY name ASC",
-        sq(&shop_id)
-    ))
+    fetch_all(
+        "SELECT * FROM register WHERE shop_id = type::record($shop_id) ORDER BY name ASC",
+        params!(shop_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -182,7 +219,6 @@ async fn save_register(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "shops.manage").await?;
@@ -190,15 +226,17 @@ async fn save_register(
         return Err(ServerFnError::new("Името на касата е задължително."));
     }
 
-    let fields = format!(
-        "company_id = type::record({}), shop_id = type::record({}), name = {}, is_active = true",
-        sq(&company_id), sq(&shop_id), sq(&name)
-    );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE register SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            "UPDATE type::record($id) SET company_id = type::record($company_id), shop_id = type::record($shop_id), name = $name, is_active = true",
+            params! { "id" => id, "company_id" => company_id, "shop_id" => shop_id, "name" => name },
+        ),
+        None => (
+            "CREATE register SET company_id = type::record($company_id), shop_id = type::record($shop_id), name = $name, is_active = true",
+            params! { "company_id" => company_id, "shop_id" => shop_id, "name" => name },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 

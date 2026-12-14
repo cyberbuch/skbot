@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner};
 use crate::components::forms::{CheckboxInput, TextInput};
 use crate::models::FiscalConfig;
+use crate::params;
 use dioxus::prelude::*;
 
 #[cfg(feature = "server")]
@@ -24,13 +25,12 @@ const FISCAL_KEYS: &[(&str, &str)] = &[
 #[cfg(feature = "server")]
 pub async fn load_config(company_id: &str) -> Result<FiscalConfig, ServerFnError> {
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::models::Setting;
 
-    let settings: Vec<Setting> = fetch_all(&format!(
-        "SELECT * FROM setting WHERE company_id = type::record({}) AND string::starts_with(key, 'fiscal_')",
-        sq(company_id)
-    ))
+    let settings: Vec<Setting> = fetch_all(
+        "SELECT * FROM setting WHERE company_id = type::record($company_id) AND string::starts_with(key, 'fiscal_')",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -81,7 +81,6 @@ async fn save_fiscal_config(user_id: String, company_id: String, config: FiscalC
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::models::record_key;
     use crate::server::guard::require_permission;
 
@@ -102,11 +101,15 @@ async fn save_fiscal_config(user_id: String, company_id: String, config: FiscalC
         ("fiscal_agent_url", config.agent_url.clone()),
     ];
     for (key, value) in values {
-        query(&format!(
-            "UPSERT setting:{} SET company_id = type::record({}), key = {}, value = {}",
-            format!("{}_{}", record_key(&company_id), key),
-            sq(&company_id), sq(key), sq(&value)
-        ))
+        query(
+            "UPSERT type::record($setting_id) SET company_id = type::record($company_id), key = $key, value = $value",
+            params! {
+                "setting_id" => format!("setting:{}_{}", record_key(&company_id), key),
+                "company_id" => company_id,
+                "key" => key,
+                "value" => value,
+            },
+        )
         .await
         .map_err(ServerFnError::new)?;
     }
@@ -172,7 +175,6 @@ pub async fn print_fiscal_receipt_impl(
     sale_id: String,
 ) -> Result<String, ServerFnError> {
     use crate::db::{fetch_all, fetch_one, query};
-    use crate::db_helpers::sq;
     use crate::models::{Sale, SaleLine};
     use crate::server::guard::require_permission;
     use crate::server::zfp::{ReceiptLine, ReceiptPayment, ZfpClient};
@@ -183,10 +185,13 @@ pub async fn print_fiscal_receipt_impl(
         return Err(ServerFnError::new("Фискалният модул не е включен."));
     }
 
-    let sale: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
+    let sale: Sale = fetch_one(
+        "SELECT * FROM ONLY type::record($sale_id)",
+        params!(sale_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
 
     if sale.status != "completed" {
         return Err(ServerFnError::new("Само завършена продажба може да се фискализира."));
@@ -198,16 +203,16 @@ pub async fn print_fiscal_receipt_impl(
         return Err(ServerFnError::new("Вече има фискален бон за тази продажба."));
     }
 
-    let lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
-        sq(&sale_id)
-    ))
+    let lines: Vec<SaleLine> = fetch_all(
+        "SELECT * FROM sale_line WHERE sale_id = type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
-    let payments: Vec<crate::models::Payment> = fetch_all(&format!(
-        "SELECT * FROM payment WHERE sale_id = type::record({})",
-        sq(&sale_id)
-    ))
+    let payments: Vec<crate::models::Payment> = fetch_all(
+        "SELECT * FROM payment WHERE sale_id = type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -218,10 +223,13 @@ pub async fn print_fiscal_receipt_impl(
             .as_deref()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ServerFnError::new("Връщането няма свързана продажба."))?;
-        let original: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(original_id)))
-            .await
-            .map_err(ServerFnError::new)?
-            .ok_or_else(|| ServerFnError::new("Оригиналната продажба не е намерена."))?;
+        let original: Sale = fetch_one(
+            "SELECT * FROM ONLY type::record($original_id)",
+            params! { "original_id" => original_id },
+        )
+        .await
+        .map_err(ServerFnError::new)?
+        .ok_or_else(|| ServerFnError::new("Оригиналната продажба не е намерена."))?;
         let rcp = original
             .fiscal_rcp_num
             .clone()
@@ -250,10 +258,10 @@ pub async fn print_fiscal_receipt_impl(
                 .as_deref()
                 .filter(|c| !c.is_empty())
                 .ok_or_else(|| ServerFnError::new("Фактурата изисква избран клиент."))?;
-            let cust: crate::models::Customer = fetch_one(&format!(
-                "SELECT * FROM ONLY type::record({})",
-                sq(cid)
-            ))
+            let cust: crate::models::Customer = fetch_one(
+                "SELECT * FROM ONLY type::record($cid)",
+                params! { "cid" => cid },
+            )
             .await
             .map_err(ServerFnError::new)?
             .ok_or_else(|| ServerFnError::new("Клиентът не е намерен."))?;
@@ -280,10 +288,10 @@ pub async fn print_fiscal_receipt_impl(
     let mark_error = |msg: String| {
         let sale_id = sale_id.clone();
         async move {
-            let _ = query(&format!(
-                "UPDATE type::record({}) SET fiscal_status = 'error', fiscal_error = {}",
-                sq(&sale_id), sq(&msg)
-            ))
+            let _ = query(
+                "UPDATE type::record($sale_id) SET fiscal_status = 'error', fiscal_error = $msg",
+                params! { "sale_id" => sale_id, "msg" => msg },
+            )
             .await;
         }
     };
@@ -381,10 +389,10 @@ pub async fn print_fiscal_receipt_impl(
 
     match result {
         Ok(rcp_num) => {
-            query(&format!(
-                "UPDATE type::record({}) SET fiscal_status = 'printed', fiscal_urn = {}, fiscal_rcp_num = {}, fiscal_error = NONE",
-                sq(&sale_id), sq(&urn), sq(&rcp_num)
-            ))
+            query(
+                "UPDATE type::record($sale_id) SET fiscal_status = 'printed', fiscal_urn = $urn, fiscal_rcp_num = $rcp_num, fiscal_error = NONE",
+                params! { "sale_id" => sale_id, "urn" => urn, "rcp_num" => rcp_num },
+            )
             .await
             .map_err(ServerFnError::new)?;
             Ok(urn)
@@ -423,7 +431,6 @@ pub async fn fetch_fiscal_payload(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::{fetch_all, fetch_one};
-    use crate::db_helpers::sq;
     use crate::models::{FiscalPayload, FiscalPayloadLine, FiscalPayloadPayment, Sale, SaleLine};
     use crate::server::guard::require_permission;
 
@@ -433,10 +440,13 @@ pub async fn fetch_fiscal_payload(
         return Err(ServerFnError::new("Фискалният модул не е включен."));
     }
 
-    let sale: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
-        .await
-        .map_err(ServerFnError::new)?
-        .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
+    let sale: Sale = fetch_one(
+        "SELECT * FROM ONLY type::record($sale_id)",
+        params!(sale_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
     if sale.status != "completed" || sale.kind != "sale" {
         return Err(ServerFnError::new("Само завършена продажба може да се фискализира."));
     }
@@ -444,16 +454,16 @@ pub async fn fetch_fiscal_payload(
         return Err(ServerFnError::new("Вече има фискален бон за тази продажба."));
     }
 
-    let lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
-        sq(&sale_id)
-    ))
+    let lines: Vec<SaleLine> = fetch_all(
+        "SELECT * FROM sale_line WHERE sale_id = type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
-    let payments: Vec<crate::models::Payment> = fetch_all(&format!(
-        "SELECT * FROM payment WHERE sale_id = type::record({})",
-        sq(&sale_id)
-    ))
+    let payments: Vec<crate::models::Payment> = fetch_all(
+        "SELECT * FROM payment WHERE sale_id = type::record($sale_id)",
+        params!(sale_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -498,21 +508,27 @@ pub async fn mark_fiscal_result(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "pos.sell").await?;
-    let sql = match error {
-        Some(e) => format!(
-            "UPDATE type::record({}) SET fiscal_status = 'error', fiscal_error = {}",
-            sq(&sale_id), sq(&e)
-        ),
-        None => format!(
-            "UPDATE type::record({}) SET fiscal_status = 'printed', fiscal_urn = {}, fiscal_rcp_num = {}, fiscal_error = NONE",
-            sq(&sale_id), sq(&urn), sq(&rcp_num)
-        ),
-    };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    match error {
+        Some(e) => {
+            query(
+                "UPDATE type::record($sale_id) SET fiscal_status = 'error', fiscal_error = $error",
+                params! { "sale_id" => sale_id, "error" => e },
+            )
+            .await
+            .map_err(ServerFnError::new)?;
+        }
+        None => {
+            query(
+                "UPDATE type::record($sale_id) SET fiscal_status = 'printed', fiscal_urn = $urn, fiscal_rcp_num = $rcp_num, fiscal_error = NONE",
+                params! { "sale_id" => sale_id, "urn" => urn, "rcp_num" => rcp_num },
+            )
+            .await
+            .map_err(ServerFnError::new)?;
+        }
+    }
     Ok(())
 }
 

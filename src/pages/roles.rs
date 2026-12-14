@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, Modal};
 use crate::components::forms::TextInput;
 use crate::models::{Role, PERMISSIONS};
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,14 +10,13 @@ async fn fetch_roles(user_id: String, company_id: String) -> Result<Vec<Role>, S
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM role WHERE company_id = type::record({}) ORDER BY name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT * FROM role WHERE company_id = type::record($company_id) ORDER BY name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -34,7 +34,6 @@ async fn save_role(
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "role.save", "role", "", "").await;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "roles.manage").await?;
@@ -47,16 +46,28 @@ async fn save_role(
         }
     }
 
-    let perms: Vec<String> = permissions.iter().map(|p| sq(p)).collect();
-    let fields = format!(
-        "company_id = type::record({}), name = {}, description = {}, permissions = [{}]",
-        sq(&company_id), sq(&name), sq_opt(&description), perms.join(", ")
-    );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE role SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            "UPDATE type::record($id) SET company_id = type::record($company_id), name = $name, description = $description, permissions = $permissions",
+            params! {
+                "id" => id,
+                "company_id" => company_id,
+                "name" => name,
+                "description" => description.clone().filter(|s| !s.trim().is_empty()),
+                "permissions" => permissions,
+            },
+        ),
+        None => (
+            "CREATE role SET company_id = type::record($company_id), name = $name, description = $description, permissions = $permissions",
+            params! {
+                "company_id" => company_id,
+                "name" => name,
+                "description" => description.clone().filter(|s| !s.trim().is_empty()),
+                "permissions" => permissions,
+            },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -66,14 +77,13 @@ async fn delete_role(user_id: String, company_id: String, id: String) -> Result<
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     crate::server::audit::log(&user_id, &company_id, "role.delete", "role", &id, "").await;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "roles.manage").await?;
-    let used = query(&format!(
-        "SELECT id FROM user_company_role WHERE role_id = type::record({}) LIMIT 1",
-        sq(&id)
-    ))
+    let used = query(
+        "SELECT id FROM user_company_role WHERE role_id = type::record($id) LIMIT 1",
+        params!(id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if !used.is_empty() {
@@ -81,7 +91,7 @@ async fn delete_role(user_id: String, company_id: String, id: String) -> Result<
             "Ролята се използва от членове на фирмата. Първо сменете ролята им.",
         ));
     }
-    query(&format!("DELETE type::record({})", sq(&id)))
+    query("DELETE type::record($id)", params!(id))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

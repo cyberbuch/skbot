@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::RestaurantTable;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,14 +10,13 @@ pub async fn fetch_tables(user_id: String, company_id: String, shop_id: String) 
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT *, (SELECT VALUE id FROM sale WHERE table_id = $parent.id AND status = 'open' LIMIT 1)[0] AS open_sale_id, (SELECT VALUE total FROM sale WHERE table_id = $parent.id AND status = 'open' LIMIT 1)[0] AS open_total FROM restaurant_table WHERE shop_id = type::record({}) AND is_active = true ORDER BY zone ASC, name ASC",
-        sq(&shop_id)
-    ))
+    fetch_all(
+        "SELECT *, (SELECT VALUE id FROM sale WHERE table_id = $parent.id AND status = 'open' LIMIT 1)[0] AS open_sale_id, (SELECT VALUE total FROM sale WHERE table_id = $parent.id AND status = 'open' LIMIT 1)[0] AS open_total FROM restaurant_table WHERE shop_id = type::record($shop_id) AND is_active = true ORDER BY zone ASC, name ASC",
+        params!(shop_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -34,22 +34,31 @@ async fn save_table(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "restaurant.manage").await?;
     if name.trim().is_empty() {
         return Err(ServerFnError::new("Името на масата е задължително."));
     }
-    let fields = format!(
-        "company_id = type::record({}), shop_id = type::record({}), name = {}, zone = {}, seats = {}, is_active = true",
-        sq(&company_id), sq(&shop_id), sq(&name), sq_opt(&zone), seats.max(0)
-    );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
+    let fields = "company_id = type::record($company_id), shop_id = type::record($shop_id), name = $name, zone = $zone, seats = $seats, is_active = true";
+    let sql = match &id {
+        Some(_) => format!("UPDATE type::record($id) SET {}", fields),
         None => format!("CREATE restaurant_table SET {}", fields),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    let zone_opt = zone.clone().filter(|z| !z.trim().is_empty());
+    query(
+        &sql,
+        params! {
+            "id" => id,
+            "company_id" => company_id,
+            "shop_id" => shop_id,
+            "name" => name,
+            "zone" => zone_opt,
+            "seats" => seats.max(0),
+        },
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     Ok(())
 }
 
@@ -58,22 +67,24 @@ async fn delete_table(user_id: String, company_id: String, id: String) -> Result
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "restaurant.manage").await?;
-    let open = query(&format!(
-        "SELECT id FROM sale WHERE table_id = type::record({}) AND status = 'open' LIMIT 1",
-        sq(&id)
-    ))
+    let open = query(
+        "SELECT id FROM sale WHERE table_id = type::record($id) AND status = 'open' LIMIT 1",
+        params!(id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     if !open.is_empty() {
         return Err(ServerFnError::new("Масата има отворена поръчка. Първо я приключете."));
     }
-    query(&format!("UPDATE type::record({}) SET is_active = false", sq(&id)))
-        .await
-        .map_err(ServerFnError::new)?;
+    query(
+        "UPDATE type::record($id) SET is_active = false",
+        params!(id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     Ok(())
 }
 

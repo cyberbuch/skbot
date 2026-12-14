@@ -1,13 +1,14 @@
 use crate::models::{LoginResult, User};
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
 async fn login_user(email: String, password: String) -> Result<LoginResult, ServerFnError> {
     use crate::db::query;
-    use crate::db_helpers::sq;
 
-    let sql = format!("SELECT * FROM user WHERE email = {}", sq(&email));
-    let results = query(&sql).await.map_err(ServerFnError::new)?;
+    let results = query("SELECT * FROM user WHERE email = $email", params!(email))
+        .await
+        .map_err(ServerFnError::new)?;
 
     let user_val = results
         .first()
@@ -45,13 +46,12 @@ async fn login_user(email: String, password: String) -> Result<LoginResult, Serv
 #[server]
 pub async fn resume_session(token: String) -> Result<User, ServerFnError> {
     use crate::db::query;
-    use crate::db_helpers::sq;
 
     let user_id = crate::server::session::require_session(&token).await?;
-    let results = query(&format!(
-        "SELECT * FROM ONLY type::record({})",
-        sq(&user_id)
-    ))
+    let results = query(
+        "SELECT * FROM ONLY type::record($user_id)",
+        params!(user_id),
+    )
     .await
     .map_err(ServerFnError::new)?;
     let user_val = results

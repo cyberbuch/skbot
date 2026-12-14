@@ -1,6 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner};
 use crate::models::{ReportData, ReportRow, VatReportRow};
+use crate::params;
 use dioxus::prelude::*;
 
 #[cfg(feature = "server")]
@@ -29,32 +30,38 @@ async fn fetch_report(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "reports.view").await?;
     let (from_dt, to_dt) = date_bounds(&from, &to)?;
 
-    let shop_filter = match (&shop_id, &group_id) {
-        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::record({})", sq(sid)),
-        (_, Some(gid)) if !gid.is_empty() => format!(
-            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record({}))",
-            sq(gid)
+    let (shop_filter, mut base_params) = match (&shop_id, &group_id) {
+        (Some(sid), _) if !sid.is_empty() => (
+            " AND shop_id = type::record($shop_id)",
+            params! { "shop_id" => sid.as_str() },
         ),
-        _ => String::new(),
+        (_, Some(gid)) if !gid.is_empty() => (
+            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record($group_id))",
+            params! { "group_id" => gid.as_str() },
+        ),
+        _ => ("", params!()),
     };
+    base_params.extend(params! { "company_id" => company_id, "from_dt" => from_dt, "to_dt" => to_dt });
     let sale_where = format!(
-        "company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({})",
-        sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
+        "company_id = type::record($company_id){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime($from_dt) AND created_at <= type::datetime($to_dt)",
+        shop_filter
     );
     let sale_ids = format!("(SELECT VALUE id FROM sale WHERE {})", sale_where);
 
     let mut data = ReportData::default();
 
-    let rows = query(&format!(
-        "SELECT kind, count() AS cnt, math::sum(total) AS total, math::sum(vat_total) AS vat FROM sale WHERE {} GROUP BY kind",
-        sale_where
-    ))
+    let rows = query(
+        &format!(
+            "SELECT kind, count() AS cnt, math::sum(total) AS total, math::sum(vat_total) AS vat FROM sale WHERE {} GROUP BY kind",
+            sale_where
+        ),
+        base_params.clone(),
+    )
     .await
     .map_err(ServerFnError::new)?;
     for row in &rows {
@@ -72,18 +79,24 @@ async fn fetch_report(
         }
     }
 
-    let rows = query(&format!(
-        "SELECT math::sum(total - qty * (product_id.purchase_price ?? 0)) AS profit FROM sale_line WHERE sale_id IN {} AND sale_id.kind = 'sale' GROUP ALL",
-        sale_ids
-    ))
+    let rows = query(
+        &format!(
+            "SELECT math::sum(total - qty * (product_id.purchase_price ?? 0)) AS profit FROM sale_line WHERE sale_id IN {} AND sale_id.kind = 'sale' GROUP ALL",
+            sale_ids
+        ),
+        base_params.clone(),
+    )
     .await
     .map_err(ServerFnError::new)?;
     data.profit = rows.first().and_then(|r| r.get("profit")).and_then(|v| v.as_f64()).unwrap_or(0.0);
 
-    let rows = query(&format!(
-        "SELECT method AS label, count() AS count, math::sum(amount) AS total FROM payment WHERE sale_id IN {} GROUP BY method",
-        sale_ids
-    ))
+    let rows = query(
+        &format!(
+            "SELECT method AS label, count() AS count, math::sum(amount) AS total FROM payment WHERE sale_id IN {} GROUP BY method",
+            sale_ids
+        ),
+        base_params.clone(),
+    )
     .await
     .map_err(ServerFnError::new)?;
     data.by_method = rows
@@ -95,10 +108,13 @@ async fn fetch_report(
         if r.label == "card" { r.label = "Карта".to_string(); }
     }
 
-    let rows = query(&format!(
-        "SELECT product_name AS label, count() AS count, math::sum(qty) AS qty, math::sum(total) AS total FROM sale_line WHERE sale_id IN {} GROUP BY product_name ORDER BY total DESC LIMIT 20",
-        sale_ids
-    ))
+    let rows = query(
+        &format!(
+            "SELECT product_name AS label, count() AS count, math::sum(qty) AS qty, math::sum(total) AS total FROM sale_line WHERE sale_id IN {} GROUP BY product_name ORDER BY total DESC LIMIT 20",
+            sale_ids
+        ),
+        base_params.clone(),
+    )
     .await
     .map_err(ServerFnError::new)?;
     data.by_product = rows
@@ -106,13 +122,16 @@ async fn fetch_report(
         .filter_map(|v| serde_json::from_value::<ReportRow>(v).ok())
         .collect();
 
-    let rows = query(&format!(
-        "SELECT user_id AS uid, count() AS count, math::sum(total) AS total FROM sale WHERE {} GROUP BY user_id",
-        sale_where
-    ))
+    let rows = query(
+        &format!(
+            "SELECT user_id AS uid, count() AS count, math::sum(total) AS total FROM sale WHERE {} GROUP BY user_id",
+            sale_where
+        ),
+        base_params.clone(),
+    )
     .await
     .map_err(ServerFnError::new)?;
-    let users = query("SELECT id, name FROM user").await.map_err(ServerFnError::new)?;
+    let users = query("SELECT id, name FROM user", params!()).await.map_err(ServerFnError::new)?;
     for row in rows {
         let uid = row.get("uid").and_then(|v| v.as_str()).unwrap_or("");
         let name = users
@@ -130,10 +149,13 @@ async fn fetch_report(
         });
     }
 
-    let rows = query(&format!(
-        "SELECT vat_rate AS rate, math::sum(net_amount) AS net, math::sum(vat_amount) AS vat, math::sum(total) AS gross FROM sale_line WHERE sale_id IN {} GROUP BY vat_rate ORDER BY rate DESC",
-        sale_ids
-    ))
+    let rows = query(
+        &format!(
+            "SELECT vat_rate AS rate, math::sum(net_amount) AS net, math::sum(vat_amount) AS vat, math::sum(total) AS gross FROM sale_line WHERE sale_id IN {} GROUP BY vat_rate ORDER BY rate DESC",
+            sale_ids
+        ),
+        base_params.clone(),
+    )
     .await
     .map_err(ServerFnError::new)?;
     data.by_vat = rows
@@ -141,10 +163,10 @@ async fn fetch_report(
         .filter_map(|v| serde_json::from_value::<VatReportRow>(v).ok())
         .collect();
 
-    let rows = query(&format!(
-        "SELECT math::sum(amount) AS total FROM expense WHERE company_id = type::record({}) AND date >= {} AND date <= {} GROUP ALL",
-        sq(&company_id), sq(&from), sq(&to)
-    ))
+    let rows = query(
+        "SELECT math::sum(amount) AS total FROM expense WHERE company_id = type::record($company_id) AND date >= $date_from AND date <= $date_to GROUP ALL",
+        params! { "company_id" => company_id, "date_from" => from, "date_to" => to },
+    )
     .await
     .map_err(ServerFnError::new)?;
     data.expenses_total = rows.first().and_then(|r| r.get("total")).and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -164,24 +186,30 @@ async fn export_sales_csv(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::models::Sale;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "reports.view").await?;
     let (from_dt, to_dt) = date_bounds(&from, &to)?;
-    let shop_filter = match (&shop_id, &group_id) {
-        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::record({})", sq(sid)),
-        (_, Some(gid)) if !gid.is_empty() => format!(
-            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record({}))",
-            sq(gid)
+    let (shop_filter, mut binds) = match (&shop_id, &group_id) {
+        (Some(sid), _) if !sid.is_empty() => (
+            " AND shop_id = type::record($shop_id)",
+            params! { "shop_id" => sid.as_str() },
         ),
-        _ => String::new(),
+        (_, Some(gid)) if !gid.is_empty() => (
+            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record($group_id))",
+            params! { "group_id" => gid.as_str() },
+        ),
+        _ => ("", params!()),
     };
-    let sales: Vec<Sale> = fetch_all(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM sale WHERE company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
-        sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
-    ))
+    binds.extend(params! { "company_id" => company_id, "from_dt" => from_dt, "to_dt" => to_dt });
+    let sales: Vec<Sale> = fetch_all(
+        &format!(
+            "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM sale WHERE company_id = type::record($company_id){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime($from_dt) AND created_at <= type::datetime($to_dt) ORDER BY created_at ASC",
+            shop_filter
+        ),
+        binds,
+    )
     .await
     .map_err(ServerFnError::new)?;
 
@@ -215,24 +243,30 @@ async fn export_sales_xlsx(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::models::Sale;
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "reports.view").await?;
     let (from_dt, to_dt) = date_bounds(&from, &to)?;
-    let shop_filter = match (&shop_id, &group_id) {
-        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::record({})", sq(sid)),
-        (_, Some(gid)) if !gid.is_empty() => format!(
-            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record({}))",
-            sq(gid)
+    let (shop_filter, mut binds) = match (&shop_id, &group_id) {
+        (Some(sid), _) if !sid.is_empty() => (
+            " AND shop_id = type::record($shop_id)",
+            params! { "shop_id" => sid.as_str() },
         ),
-        _ => String::new(),
+        (_, Some(gid)) if !gid.is_empty() => (
+            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record($group_id))",
+            params! { "group_id" => gid.as_str() },
+        ),
+        _ => ("", params!()),
     };
-    let sales: Vec<Sale> = fetch_all(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM sale WHERE company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
-        sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
-    ))
+    binds.extend(params! { "company_id" => company_id, "from_dt" => from_dt, "to_dt" => to_dt });
+    let sales: Vec<Sale> = fetch_all(
+        &format!(
+            "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM sale WHERE company_id = type::record($company_id){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime($from_dt) AND created_at <= type::datetime($to_dt) ORDER BY created_at ASC",
+            shop_filter
+        ),
+        binds,
+    )
     .await
     .map_err(ServerFnError::new)?;
 

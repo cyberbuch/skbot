@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
 use crate::models::Supplier;
+use crate::params;
 use dioxus::prelude::*;
 
 #[server]
@@ -9,14 +10,13 @@ pub async fn fetch_suppliers(user_id: String, company_id: String) -> Result<Vec<
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::fetch_all;
-    use crate::db_helpers::sq;
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
-    fetch_all(&format!(
-        "SELECT * FROM supplier WHERE company_id = type::record({}) ORDER BY name ASC",
-        sq(&company_id)
-    ))
+    fetch_all(
+        "SELECT * FROM supplier WHERE company_id = type::record($company_id) ORDER BY name ASC",
+        params!(company_id),
+    )
     .await
     .map_err(ServerFnError::new)
 }
@@ -36,7 +36,6 @@ async fn save_supplier(
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
     use crate::db::query;
-    use crate::db_helpers::{sq, sq_opt};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "suppliers.manage").await?;
@@ -50,16 +49,34 @@ async fn save_supplier(
         crate::validate::validate_vat_number(vat).map_err(ServerFnError::new)?;
     }
 
-    let fields = format!(
-        "company_id = type::record({}), name = {}, eik = {}, vat_number = {}, phone = {}, email = {}, address = {}, is_active = true",
-        sq(&company_id), sq(&name), sq_opt(&eik), sq_opt(&vat_number),
-        sq_opt(&phone), sq_opt(&email), sq_opt(&address)
-    );
-    let sql = match id {
-        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
-        None => format!("CREATE supplier SET {}", fields),
+    let (sql, binds) = match id {
+        Some(id) => (
+            "UPDATE type::record($id) SET company_id = type::record($company_id), name = $name, eik = $eik, vat_number = $vat_number, phone = $phone, email = $email, address = $address, is_active = true",
+            params! {
+                "id" => id,
+                "company_id" => company_id,
+                "name" => name,
+                "eik" => eik.clone().filter(|s| !s.trim().is_empty()),
+                "vat_number" => vat_number.clone().filter(|s| !s.trim().is_empty()),
+                "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+                "email" => email.clone().filter(|s| !s.trim().is_empty()),
+                "address" => address.clone().filter(|s| !s.trim().is_empty()),
+            },
+        ),
+        None => (
+            "CREATE supplier SET company_id = type::record($company_id), name = $name, eik = $eik, vat_number = $vat_number, phone = $phone, email = $email, address = $address, is_active = true",
+            params! {
+                "company_id" => company_id,
+                "name" => name,
+                "eik" => eik.clone().filter(|s| !s.trim().is_empty()),
+                "vat_number" => vat_number.clone().filter(|s| !s.trim().is_empty()),
+                "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+                "email" => email.clone().filter(|s| !s.trim().is_empty()),
+                "address" => address.clone().filter(|s| !s.trim().is_empty()),
+            },
+        ),
     };
-    query(&sql).await.map_err(ServerFnError::new)?;
+    query(sql, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }
 
