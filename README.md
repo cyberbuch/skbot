@@ -14,6 +14,8 @@ See [PLAN.md](PLAN.md) for the full scope and phase status.
 - **Tenancy**: companies (ЕИК/ДДС № with checksum validation + VIES lookup),
   shop groups (chains/regions), shops, registers, users, per-company roles
   & permissions. Hierarchy: company → group → shop → register → shift.
+- **Sessions & audit**: server-side sessions (30-day sliding TTL, revocable),
+  bcrypt password hashes, audit journal page (`/audit`).
 - **Catalog**: categories, units, products (barcode, VAT, gross prices),
   customers, suppliers. **Price lists**: multiple named lists per company, one
   default for the POS, assignable to a customer group or an individual
@@ -41,7 +43,10 @@ See [PLAN.md](PLAN.md) for the full scope and phase status.
   bank payments; shown on the A4 invoice.
 - **UBL XML**: invoice/credit-note export (OASIS UBL 2.1 / Peppol BIS) for
   import into the accounting program.
-- **Inventory**: per-shop stock, adjustments with reason, movement log.
+- **Inventory**: per-shop stock, adjustments with reason, stocktakes
+  (ревизии), inter-shop transfers, movement log; **batches** (FIFO/LIFO/FEFO
+  or manual allocation, expiry dates, purchase price); min/nominal levels
+  with low-stock badge and one-click supplier restock draft.
 - **Restaurant**: tables/zones, table orders, kitchen order tickets (KOT),
   kitchen display (new → preparing → ready → served).
 - **Reports**: sales/profit/VAT summaries, by product/cashier/payment,
@@ -74,6 +79,26 @@ All database queries go through the SurrealDB Rust SDK with bind parameters
 (`$name` placeholders).
 Default login (seeded on first start): **admin@skpos.bg / admin** — change it
 immediately.
+
+### Configuration (env vars)
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `SURREAL_URL` | `http://127.0.0.1:8000` | SurrealDB URL (`http://` or `ws://`; trailing `/sql` is stripped) |
+| `SURREAL_NS` / `SURREAL_DB` | `skpos` | namespace / database |
+| `SURREAL_USER` / `SURREAL_PASS` | `root` | credentials |
+| `IP` / `PORT` | `0.0.0.0` / `8080` | server bind (containers) |
+
+### Backup / restore
+
+```bash
+./scripts/backup.sh          # .surql dump via /export → backups/ (keeps last 14)
+./scripts/restore.sh <file>  # /import into the live namespace (prepends OPTION IMPORT for legacy 2.x dumps)
+./scripts/restore_drill.sh   # full drill: backup → scratch namespace import → count comparison
+```
+
+The scripts talk to `SURREAL_URL` (default `http://127.0.0.1:8001`, matching
+the compose port mapping).
 
 ### Fiscal device (Tremol ZFP)
 

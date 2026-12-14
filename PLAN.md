@@ -55,7 +55,8 @@ user (global)
 
 ### P0 — Foundation (this iteration)
 - Cargo/Dioxus scaffolding, `start.sh` / `stop.sh`, migrations runner.
-- `db.rs` (HTTP client + retry + transactions), `db_helpers.rs` (SQL escaping),
+- `db.rs` (SurrealDB Rust SDK клиент + retry/timeout + транзакции),
+  `db_helpers.rs` (bind параметри — `Params`/`params!`),
   `error.rs`, `auth.rs`, shared UI components (reused from su-doxius).
 - Router + sidebar layout, company/shop selectors, login, admin seed.
 
@@ -87,7 +88,8 @@ user (global)
   manual/hardware-scanner entry; quantity typed manually per line; supplier
   invoice number recorded; draft → receive posts stock (+qty, movement log).
   Purchases list with details and receive action (`/purchases`).
-- Remaining: supplier returns, stocktakes (ревизии), inter-shop transfers.
+- Доставяне на връщания към доставчик, ревизии и трансфери между обекти —
+  реализирани по-късно (вж. Фаза 3).
 
 ### P4 — Selling (core POS, this iteration: basic flow)
 - POS screen: search/barcode input, category filter, product grid, cart
@@ -102,7 +104,7 @@ user (global)
   ЕИК. Returning an invoiced sale issues a credit note referencing the
   original invoice. A4 print view (`/sales/:id/invoice`) with full
   реквизити, net/VAT/gross columns and signatures.
-- Receipt view (80mm layout) + browser print; non-fiscal for now.
+- Receipt view (80mm layout) + browser print; фискален печат — вж. P7.
 - Sales list with filters, sale detail, full return (restock, negative tender).
 - Shifts: open (opening cash), cash in/out, X report (live totals),
   Z report (close with counted cash vs expected).
@@ -132,9 +134,9 @@ user (global)
   auto-print on sale completion. Verified end-to-end against
   `scripts/mock_zfp_server.py` (mock ZFPLabServer, logs to `mock_zfp.log`).
   SDK reference: `secret/ZFP_SDK_BG_2608251115` (protocol 2608251115).
-- Remaining fiscal work: storno receipts for returns (`OpenStornoReceipt`),
-  B2B invoices (`OpenInvoiceWithFreeCustomerData` with ЕИК/ДДС №),
-  device EUR currency setup (`OptionCurrParam`), real-hardware verification.
+- Сторно бонове и B2B фактури — реализирани (вж. Фаза 1.6).
+- Остава: настройка на валута EUR на устройството (`OptionCurrParam`),
+  проверка с реално оборудване.
 - Note: СУПТО registration under Наредба Н-18 is voluntary; the fiscal
   device itself is mandatory for cash payments. This integration prints
   fiscal receipts through the device without requiring СУПТО listing.
@@ -162,16 +164,18 @@ user (global)
   `require_session` + `require_permission`/`require_member` в отделните функции.
 - Offline resilience review (local SurrealDB already runs on the till) — остава.
 
-## Data Model (SurrealDB, migration 001)
+## Data Model (SurrealDB, migrations 001–015)
 
-`user`, `company`, `user_company_role`, `role`, `shop`, `register`,
+`user`, `company`, `user_company_role`, `role`, `shop_group`, `shop`, `register`,
 `category`, `unit`, `product`, `customer`, `supplier`, `stock`, `stock_move`,
 `purchase`, `purchase_line`, `sale`, `sale_line`, `payment`, `shift`,
 `cash_move`, `counter`, `restaurant_table`, `kitchen_order`, `expense`,
-`setting`, `migration`.
+`setting`, `migration`, `price_list`, `price_list_price`, `customer_group`,
+`customer_advance`, `batch`, `stock_take`, `stock_transfer`, `supplier_payment`,
+`scanned_name`, `audit`, `session`.
 
 Conventions: record ids are strings (`table:key`); FKs stored as record links
-via `type::thing(...)`; timestamps `time::now()` (ISO strings in models);
+via `type::record($id)` (bind параметри); timestamps `time::now()` (ISO strings in models);
 sale status `completed | held | returned`; held bills have `number = 0` and
 are converted to a numbered sale on resume; returns are separate negative
 sales linked by `original_sale_id`.
@@ -228,7 +232,9 @@ Default login: `admin@skpos.bg` / `admin` — change immediately.
 skbot покрива ядрото: продажба с кошница, редова отстъпка, множество плащания,
 ресто, задържани сметки, фактури/кредитни известия с обща 10-цифрена номерация,
 80 мм бон, A4 фактура, връщане, склад/доставки/приемане, сменове X/Z, ресторант
-с маси и KOT, ДДС дневници, разходи, Tremol интеграция. Приоритетни пропуски:
+с маси и KOT, ДДС дневници, разходи, Tremol интеграция. Таблицата по-долу е
+изходният анализ на пропуските — повечето от тях вече са реализирани (виж
+статусите във Фази 1–4).
 
 | Област | WarehousePro | skbot днес |
 |---|---|---|
@@ -348,7 +354,7 @@ skbot покрива ядрото: продажба с кошница, редо�
   - **Статус: партиди реализирани** — миграция `012_batches.surql` (таблица
     `batch`: остатък, нетна доставна цена, срок на годност, вид);
     при приемане всяка редица създава партида (`receive_purchase`);
-    при продажба количеството се разпределя по партиди selon настройка
+    при продажба количеството се разпределя по партиди според настройката
     `batch_method` (fifo/lifo/fefo/manual) в Настройки — чиста логика в
     `src/batches.rs` (`plan_allocation`, тестове), SQL заявления
     `batch_consume_statements`/`batch_restock_statements` в `stock.rs`;
@@ -387,7 +393,7 @@ skbot покрива ядрото: продажба с кошница, редо�
 - XLSX експорт — **реализирано** за продажбите (виж P6); справки по категории,
   по документи и по падежи — остават. [M]
 
-### Нанясно да не се копира
+### Наясно да не се копира
 Локални настройки за принтер/печат, митнически декларации, валути (сме в EUR),
 MS Access база и „касов сървър" като отделен продукт — за него вече имаме
 `fiscal-agent`.
