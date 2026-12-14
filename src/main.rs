@@ -395,7 +395,7 @@ fn AppLayout() -> Element {
                 class: "sidebar",
                 div {
                     class: "sidebar-header",
-                    h2 { style: "margin: 0; font-size: 20px; color: #ecf0f1;", "SK POS" }
+                    h2 { style: "margin: 0; font-size: 20px; color: #ecf0f1;", "skbot" }
                     p { style: "margin: 5px 0 0; font-size: 12px; color: #95a5a6;", "Търговска система" }
                 }
 

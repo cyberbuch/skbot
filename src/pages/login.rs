@@ -110,7 +110,7 @@ pub fn Login() -> Element {
             style: "display: flex; justify-content: center; align-items: center; min-height: 100vh; background: linear-gradient(135deg, #2c3e50 0%, #1a252f 100%);",
             div {
                 style: "background: #ffffff; border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,0.3); width: 100%; max-width: 400px; padding: 36px;",
-                h2 { style: "margin: 0 0 6px; color: #1a252f; font-size: 24px;", "SK POS" }
+                h2 { style: "margin: 0 0 6px; color: #1a252f; font-size: 24px;", "skbot" }
                 p { style: "margin: 0 0 24px; color: #7f8c8d; font-size: 13px;", "Търговска система — вход" }
 
                 if let Some(err) = error() {

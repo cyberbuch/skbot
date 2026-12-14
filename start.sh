@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-echo "--- SK POS Startup ---"
+echo "--- skbot Startup ---"
 
 trap "kill 0" EXIT
 

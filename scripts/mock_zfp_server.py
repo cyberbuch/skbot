@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mock Tremol ZFPLabServer (DirectAPI over HTTP) for development without hardware.
 
-Emulates the subset of commands used by SK POS and logs every command to
+Emulates the subset of commands used by skbot and logs every command to
 mock_zfp.log so the fiscal flow can be verified end-to-end.
 
 Run: python3 scripts/mock_zfp_server.py   (listens on 127.0.0.1:4444)

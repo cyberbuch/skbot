@@ -1,4 +1,4 @@
--- SK POS initial schema (multi-tenant).
+-- skbot initial schema (multi-tenant).
 -- Tables are SCHEMALESS for fast iteration; uniqueness is enforced with indexes.
 -- All business rows carry company_id; shop-scoped rows also carry shop_id.
 

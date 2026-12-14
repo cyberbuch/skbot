@@ -676,7 +676,7 @@ pub fn Fiscal() -> Element {
             Some(Ok(_)) => rsx! {
                 Card { title: Some("ZFPLabServer връзка".to_string()),
                     p { style: "font-size: 12px; color: #7f8c8d;",
-                        "ZFPLabServer (Tremol) работи на машината, свързана към фискалното устройство (USB/RS-232/LAN), и слуша на порт 4444. SK POS изпраща командите през HTTP DirectAPI."
+                        "ZFPLabServer (Tremol) работи на машината, свързана към фискалното устройство (USB/RS-232/LAN), и слуша на порт 4444. skbot изпраща командите през HTTP DirectAPI."
                     }
                     CheckboxInput { label: "Включен фискален модул".to_string(), value: enabled }
                     TextInput { label: "ZFPLabServer URL".to_string(), value: url, placeholder: Some("http://127.0.0.1:4444".to_string()) }

@@ -1,6 +1,6 @@
-//! SK POS fiscal agent — runs on the till machine next to the fiscal device.
+//! skbot fiscal agent — runs on the till machine next to the fiscal device.
 //!
-//! The cloud/web SK POS server cannot reach the till's local ZFPLabServer,
+//! The cloud/web skbot server cannot reach the till's local ZFPLabServer,
 //! so the browser on the till talks to this agent instead:
 //!
 //!   browser (web app) → http://127.0.0.1:4445 → ZFPLabServer :4444 → device
@@ -12,7 +12,7 @@
 //! library.
 //!
 //! Configuration (environment):
-//!   FISCAL_COMPANY_ID  required — e.g. "company:abc123" (from SK POS)
+//!   FISCAL_COMPANY_ID  required — e.g. "company:abc123" (from skbot)
 //!   FISCAL_PORT        default 4445
 //!   ZFP_URL            default http://127.0.0.1:4444
 //!   ALLOWED_ORIGINS    comma-separated app origins, or "*" (dev only)
@@ -271,7 +271,7 @@ async fn cash(State(cfg): State<Arc<Config>>, Json(body): Json<CashRequest>) -> 
 async fn main() {
     let company_id = std::env::var("FISCAL_COMPANY_ID").unwrap_or_default();
     if company_id.is_empty() {
-        eprintln!("FISCAL_COMPANY_ID is required (e.g. company:abc123 from SK POS).");
+        eprintln!("FISCAL_COMPANY_ID is required (e.g. company:abc123 from skbot).");
         std::process::exit(1);
     }
     let port: u16 = std::env::var("FISCAL_PORT")

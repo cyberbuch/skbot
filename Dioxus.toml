@@ -5,7 +5,7 @@ out_dir = "dist"
 asset_dir = "assets"
 
 [web.app]
-title = "SK POS"
+title = "skbot"
 
 [web.watcher]
 reload_html = true
