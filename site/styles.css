@@ -85,6 +85,16 @@ a { color: inherit; }
 .nav-links a:hover,
 .nav-links a:focus-visible { color: var(--text); }
 
+.nav-github {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.nav-github:hover,
+.nav-github:focus-visible { color: var(--accent); }
+
 /* Hero */
 .hero {
   padding: 84px 0 56px;
