@@ -1,8 +1,9 @@
-# SK POS — Multi-Tenant Point of Sale
+# skbot (склад бот) — Multi-Tenant Point of Sale
 
-Multi-tenant POS for the Bulgarian market (EUR, VAT 20/9/0), covering retail
-and restaurant workflows. Built with **Dioxus 0.7 fullstack (Rust)** and
-**SurrealDB**, mirroring the `su-doxius` architecture. Functional reference:
+**skbot** („склад бот“ — warehouse bot) is a multi-tenant POS for the Bulgarian
+market (EUR, VAT 20/9/0), covering retail and restaurant workflows. Built with
+**Dioxus 0.7 fullstack (Rust)** and **SurrealDB** (official Rust SDK, bind
+parameters), mirroring the `su-doxius` architecture. Functional reference:
 Posnic (`secret/POS`, feature reference only). Fiscal integration: **Tremol
 ZFP** via ZFPLabServer DirectAPI (`secret/ZFP_SDK_BG_2608251115`).
 
@@ -69,6 +70,8 @@ docker compose logs -f skpos
 
 Requires: Rust toolchain, `dx` (Dioxus CLI 0.7), `surreal` 4.x for local dev (server 3.0+ required by the Rust SDK);
 Docker + compose for containers. Migrations run automatically at server start.
+All database queries go through the SurrealDB Rust SDK with bind parameters
+(`$name` placeholders).
 Default login (seeded on first start): **admin@skpos.bg / admin** — change it
 immediately.
 
@@ -86,12 +89,12 @@ On the till machine:
 2. Run the fiscal agent (scoped to one company):
 
 ```bash
-FISCAL_COMPANY_ID="company:<id from SK POS>" \
+FISCAL_COMPANY_ID="company:<id from skbot>" \
 ALLOWED_ORIGINS="https://your-pos.example.com" \
 ./target/release/fiscal-agent        # listens on 127.0.0.1:4445
 ```
 
-3. In SK POS: „Фискално (Tremol)“ → mode „agent“, agent URL, operator,
+3. In skbot („Фискално (Tremol)“ page): mode „agent“, agent URL, operator,
    VAT group letters (Б=20%, В=9%, А=0%), URN prefix → enable.
 
 For development without hardware:
@@ -103,5 +106,5 @@ python3 scripts/mock_zfp_server.py   # mock ZFPLabServer on 127.0.0.1:4444
 ## Tests
 
 ```bash
-cargo test --features server   # ЕИК/ДДС validation, SQL escaping, ZFP protocol
+cargo test --features server   # ЕИК/ДДС validation, bind helpers, pricing, ZFP protocol
 ```

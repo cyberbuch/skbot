@@ -1,7 +1,8 @@
-# SK POS — Full-Scope Plan (Multi-Tenant Point of Sale)
+# skbot (склад бот) — Full-Scope Plan (Multi-Tenant Point of Sale)
 
-Multi-tenant POS for the Bulgarian market (EUR, VAT 20/9/0), covering both
-**retail** and **restaurant** workflows. Architecture mirrors `su-doxius`:
+**skbot** („склад бот“ — warehouse bot) is a multi-tenant POS for the Bulgarian
+market (EUR, VAT 20/9/0), covering both **retail** and **restaurant**
+workflows. Architecture mirrors `su-doxius`:
 **Dioxus 0.7 fullstack (Rust) + SurrealDB** via the official Rust SDK (`surrealdb` 4.1), server functions,
 page-per-module structure. Functional reference: Posnic (`secret/POS`,
 AGPL — used as a feature reference only, no code copied).
