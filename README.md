@@ -8,6 +8,7 @@ Posnic (`secret/POS`, feature reference only). Fiscal integration: **Tremol
 ZFP** via ZFPLabServer DirectAPI (`secret/ZFP_SDK_BG_2608251115`).
 
 See [PLAN.md](PLAN.md) for the full scope and phase status.
+Website: [skbot.sbs](https://skbot.sbs) (source in [site/](site/)).
 
 ## Modules
 

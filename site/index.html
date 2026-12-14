@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>skbot — склад бот · Търговска и складова система</title>
+  <meta name="description" content="skbot (склад бот) — многопотребителска POS и складова система за българския пазар: каса, партиди, фактури, фискално устройство Tremol, ДДС, ресторант.">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <meta property="og:title" content="skbot — склад бот">
+  <meta property="og:description" content="Търговска и складова система за българския пазар — каса, склад, фактури, фискално, ДДС.">
+  <meta property="og:url" content="https://skbot.sbs/">
+  <meta property="og:type" content="website">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top" aria-label="skbot начало">
+      <img src="favicon.svg" alt="" width="32" height="32">
+      <span class="brand-name">skbot</span>
+      <span class="brand-sub">склад бот</span>
+    </a>
+    <nav class="nav-links" aria-label="Основна навигация">
+      <a href="#features">Функции</a>
+      <a href="#tech">Технологии</a>
+      <a href="#about">За проекта</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow">Многопотребителска POS и складова система</p>
+        <h1><span class="accent">skbot</span><br>складът и касата в едно</h1>
+        <p class="lead">
+          За българския пазар — евро, ДДС 20/9/0, фактури и фискални касови бонове.
+          Продажби, склад с партиди, фактури, ресторант и отчети в едно приложение,
+          изградено на <strong>Rust</strong> и <strong>SurrealDB</strong>.
+        </p>
+        <div class="cta">
+          <a class="btn btn-primary" href="#features">Разгледай функциите</a>
+          <a class="btn btn-ghost" href="#tech">Технологиите</a>
+        </div>
+      </div>
+
+      <div class="hero-mock" aria-hidden="true">
+        <div class="mock-card">
+          <div class="mock-head">
+            <span class="dots"><i></i><i></i><i></i></span>
+            <span class="mock-title">POS — Каса</span>
+          </div>
+          <div class="mock-row"><span>Кафе · 1 бр</span><b>2.50 €</b></div>
+          <div class="mock-row"><span>Круасани · 2 бр</span><b>4.80 €</b></div>
+          <div class="mock-row"><span>Мляко · 1 бр</span><b>2.20 €</b></div>
+          <div class="mock-sep"></div>
+          <div class="mock-row mock-total"><span>ОБЩО</span><b>9.50 €</b></div>
+          <div class="mock-row"><span>В т.ч. ДДС</span><span>1.58 €</span></div>
+          <div class="mock-pay">Плащане в брой</div>
+          <div class="mock-row mock-fiscal"><span>Фискален бон</span><span class="ok">SKPOS-0001-0000003</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="section">
+    <div class="wrap">
+      <h2 class="section-title">Всичко нужно за обекта</h2>
+      <p class="section-sub">От една продажба на касата до ДДС дневника за НАП.</p>
+
+      <div class="cards">
+        <article class="card">
+          <div class="ico">🧾</div>
+          <h3>Каса (POS)</h3>
+          <p>Бърза продажба с баркод или търсене, редова отстъпка, множество плащания (брой, карта, банка, ваучер), задържани сметки, ресто и продажба в опаковка.</p>
+        </article>
+        <article class="card">
+          <div class="ico">📦</div>
+          <h3>Склад и партиди</h3>
+          <p>Наличности по обекти, партиди с FIFO/LIFO/FEFO разпределение и срок на годност, ревизии, трансфери между обекти, ниски наличности и автоматична заявка към доставчик.</p>
+        </article>
+        <article class="card">
+          <div class="ico">📄</div>
+          <h3>Фактури и документи</h3>
+          <p>Фактури, кредитни и дебитни известия, проформи, поръчки и оферти, обединяване на сметки във фактура, валута с курс, данъчно събитие и UBL 2.1 / Peppol XML експорт.</p>
+        </article>
+        <article class="card">
+          <div class="ico">🖨️</div>
+          <h3>Фискално (Tremol)</h3>
+          <p>Интеграция с Tremol ZFP през ZFPLabServer DirectAPI — фискални бонове, B2B фактури, сторно бонове, X/Z отчети и служебни суми; сървърен и агентски режим.</p>
+        </article>
+        <article class="card">
+          <div class="ico">🍽️</div>
+          <h3>Ресторант</h3>
+          <p>Маси и зони, табли сметки, кухненски тикети (KOT) и кухненски дисплей с работен поток нова → приготвяща се → готова → сервирана.</p>
+        </article>
+        <article class="card">
+          <div class="ico">📊</div>
+          <h3>Отчети и ДДС</h3>
+          <p>Оборот, печалба, продажби по продукт/касиер/метод на плащане, ДДС дневници и справка-декларация за НАП, експорт CSV / ODS / XLSX.</p>
+        </article>
+        <article class="card">
+          <div class="ico">🏢</div>
+          <h3>Многопотребителски режим</h3>
+          <p>Фирми, обекти и каси като отделни нива; роли и права по фирма; сървърни сесии; одит журнал; споделени ценови листи и групи клиенти.</p>
+        </article>
+        <article class="card">
+          <div class="ico">🤖</div>
+          <h3>AI сканиране на доставки</h3>
+          <p>Снимка, PDF или UBL XML на фактура се превръща в чернова доставка с разпознат доставчик (ЕИК/Име/VIES) и самообучаващо се обвързване на продукти.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="tech" class="section section-alt">
+    <div class="wrap">
+      <h2 class="section-title">Технологии</h2>
+      <p class="section-sub">Един компактен стек, който се пуска локално или в контейнери.</p>
+      <div class="tech-grid">
+        <div class="tech"><span class="tech-tag">Rust</span><small>Един език за сървъра и клиента</small></div>
+        <div class="tech"><span class="tech-tag">Dioxus 0.7</span><small>Fullstack UI (SSR + WASM)</small></div>
+        <div class="tech"><span class="tech-tag">SurrealDB 4.x</span><small>Официален Rust SDK, bind параметри</small></div>
+        <div class="tech"><span class="tech-tag">Docker</span><small>Приложение + база в compose</small></div>
+        <div class="tech"><span class="tech-tag">Tremol ZFP</span><small>Фискални устройства през DirectAPI</small></div>
+        <div class="tech"><span class="tech-tag">UBL 2.1 / Peppol</span><small>Електронни фактури (XML)</small></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="about" class="section">
+    <div class="wrap about">
+      <h2 class="section-title">За skbot</h2>
+      <p>
+        <strong>skbot</strong> („склад бот“ — warehouse bot) е разработен за българския пазар:
+        евро, ДДС ставки 20/9/0, ЕИК/ДДС валидация с VIES проверка, фактури и
+        фискални бонове по изискванията на Наредба Н-18. Подходящ както за
+        <strong>търговски обекти</strong>, така и за <strong>ресторанти</strong> —
+        с каса, склад, доставки, отчети и счетоводна документация на едно място.
+      </p>
+      <p class="muted">
+        Проектът е активен и се развива — предстоят разширения в ценови правила,
+        серийни номера, хардуерна периферия и офлайн устойчивост.
+      </p>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span><strong>skbot</strong> (склад бот) · © 2026</span>
+    <span class="footer-domain">skbot.sbs</span>
+  </div>
+</footer>
+
+</body>
+</html>
