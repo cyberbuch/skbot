@@ -8,12 +8,12 @@ use std::time::Duration;
 use surrealdb::engine::any::{connect, Any};
 use surrealdb::opt::auth::Root;
 use surrealdb::Surreal;
-use tokio::sync::OnceCell;
+use tokio::sync::RwLock;
 use tracing::{debug, error, info, instrument, warn};
 
 type Db = Surreal<Any>;
 
-static DB: OnceCell<Db> = OnceCell::const_new();
+static DB: LazyLock<RwLock<Option<Db>>> = LazyLock::new(|| RwLock::new(None));
 
 static CONFIG: LazyLock<DbConfig> = LazyLock::new(|| {
     dotenvy::dotenv().ok();
@@ -41,24 +41,39 @@ struct DbConfig {
     pass: String,
 }
 
-async fn client() -> std::result::Result<&'static Db, QueryFailure> {
-    DB.get_or_try_init(|| async {
-        let db = connect(CONFIG.url.as_str())
-            .await
-            .map_err(|e| QueryFailure::transient(format!("Connect failed: {}", e.message())))?;
-        db.signin(Root {
-            username: CONFIG.user.clone(),
-            password: CONFIG.pass.clone(),
-        })
+async fn client() -> std::result::Result<Db, QueryFailure> {
+    if let Some(db) = DB.read().await.as_ref() {
+        return Ok(db.clone());
+    }
+    let mut guard = DB.write().await;
+    if let Some(db) = guard.as_ref() {
+        return Ok(db.clone());
+    }
+    let db = connect_client().await?;
+    *guard = Some(db.clone());
+    Ok(db)
+}
+
+async fn connect_client() -> std::result::Result<Db, QueryFailure> {
+    let db = connect(CONFIG.url.as_str())
         .await
-        .map_err(|e| QueryFailure::fatal(format!("Sign-in failed: {}", e.message())))?;
-        db.use_ns(&CONFIG.ns)
-            .use_db(&CONFIG.db)
-            .await
-            .map_err(|e| QueryFailure::fatal(format!("Namespace select failed: {}", e.message())))?;
-        Ok(db)
+        .map_err(|e| QueryFailure::transient(format!("Connect failed: {}", e.message())))?;
+    db.signin(Root {
+        username: CONFIG.user.clone(),
+        password: CONFIG.pass.clone(),
     })
     .await
+    .map_err(|e| QueryFailure::fatal(format!("Sign-in failed: {}", e.message())))?;
+    db.use_ns(&CONFIG.ns)
+        .use_db(&CONFIG.db)
+        .await
+        .map_err(|e| QueryFailure::fatal(format!("Namespace select failed: {}", e.message())))?;
+    Ok(db)
+}
+
+/// Drop the cached connection so the next attempt reconnects with a fresh session.
+async fn invalidate_client() {
+    *DB.write().await = None;
 }
 
 struct QueryFailure {
@@ -81,9 +96,10 @@ impl QueryFailure {
         }
     }
 
-    /// Transport-level failures are worth one more attempt; a bad query is not.
+    /// Transport-level failures and auth expiry are worth another attempt
+    /// (with a fresh connection); a bad query is not.
     fn from_query_error(e: surrealdb::Error) -> Self {
-        let retryable = !(e.is_validation() || e.is_query() || e.is_not_allowed() || e.is_not_found());
+        let retryable = !(e.is_validation() || e.is_query() || e.is_not_found());
         QueryFailure {
             error: AppError::Database(format!("Query failed: {}", e.message())),
             retryable,
@@ -138,17 +154,47 @@ async fn execute(sql: &str) -> std::result::Result<Vec<Vec<Value>>, QueryFailure
     }
 }
 
+/// A failed transaction reports generic NotExecuted/Cancelled errors on the
+/// remaining statements; the real cause is a different statement's error.
+fn is_cascade_error(e: &surrealdb::Error) -> bool {
+    matches!(
+        e.query_details(),
+        Some(surrealdb::types::QueryError::NotExecuted | surrealdb::types::QueryError::Cancelled)
+    )
+}
+
 async fn execute_inner(sql: &str) -> std::result::Result<Vec<Vec<Value>>, QueryFailure> {
     let db = client().await?;
-    let mut response = db.query(sql).await.map_err(QueryFailure::from_query_error)?;
+    let mut response = match db.query(sql).await {
+        Ok(r) => r,
+        Err(e) => {
+            let failure = QueryFailure::from_query_error(e);
+            if failure.retryable {
+                // Fresh connection + sign-in before retrying (covers expired
+                // session tokens and a dead engine channel).
+                invalidate_client().await;
+            }
+            return Err(failure);
+        }
+    };
 
     let mut out = Vec::with_capacity(response.num_statements());
+    let mut first_err: Option<surrealdb::Error> = None;
+    let mut root_err: Option<surrealdb::Error> = None;
     for i in 0..response.num_statements() {
-        out.push(
-            response
-                .take::<Vec<Value>>(i)
-                .map_err(|e| QueryFailure::fatal(format!("Query failed: {}", e.message())))?,
-        );
+        match response.take::<Vec<Value>>(i) {
+            Ok(rows) => out.push(rows),
+            Err(e) => {
+                if !is_cascade_error(&e) && root_err.is_none() {
+                    root_err = Some(e);
+                } else if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    if let Some(e) = root_err.or(first_err) {
+        return Err(QueryFailure::fatal(format!("Query failed: {}", e.message())));
     }
     Ok(out)
 }
