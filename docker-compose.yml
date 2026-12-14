@@ -1,6 +1,6 @@
 services:
   surreal:
-    image: surrealdb/surrealdb:v2.3.1
+    image: surrealdb/surrealdb:v4.1
     # Named volumes are created root-owned; the image defaults to nonroot.
     user: root
     command: start --user root --pass root --bind 0.0.0.0:8000 rocksdb:/data/skpos.db
@@ -10,7 +10,7 @@ services:
     volumes:
       - skpos_data:/data
     healthcheck:
-      test: ["CMD", "/surreal", "is-ready", "--conn", "http://127.0.0.1:8000"]
+      test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -21,7 +21,7 @@ services:
     ports:
       - "8090:8080"
     environment:
-      SURREAL_URL: http://surreal:8000/sql
+      SURREAL_URL: http://surreal:8000
       SURREAL_NS: skpos
       SURREAL_DB: skpos
       SURREAL_USER: root

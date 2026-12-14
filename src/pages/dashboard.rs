@@ -28,14 +28,14 @@ async fn fetch_dashboard(
     require_member(&user_id, &company_id).await?;
 
     let shop_filter = match &shop_id {
-        Some(sid) => format!(" AND shop_id = type::thing({})", sq(sid)),
+        Some(sid) => format!(" AND shop_id = type::record({})", sq(sid)),
         None => String::new(),
     };
 
     let mut data = DashboardData::default();
 
     let rows = query(&format!(
-        "SELECT count() AS cnt, math::sum(total) AS total FROM sale WHERE company_id = type::thing({}) AND status = 'completed' AND kind = 'sale' AND merged_into_id = NONE AND created_at >= time::floor(time::now(), 1d){} GROUP ALL",
+        "SELECT count() AS cnt, math::sum(total) AS total FROM sale WHERE company_id = type::record({}) AND status = 'completed' AND kind = 'sale' AND merged_into_id = NONE AND created_at >= time::floor(time::now(), 1d){} GROUP ALL",
         sq(&company_id), shop_filter
     ))
     .await
@@ -46,7 +46,7 @@ async fn fetch_dashboard(
     }
 
     let rows = query(&format!(
-        "SELECT count() AS cnt FROM product WHERE company_id = type::thing({}) AND is_active = true GROUP ALL",
+        "SELECT count() AS cnt FROM product WHERE company_id = type::record({}) AND is_active = true GROUP ALL",
         sq(&company_id)
     ))
     .await
@@ -54,7 +54,7 @@ async fn fetch_dashboard(
     data.products_count = rows.first().and_then(|r| r.get("cnt")).and_then(|v| v.as_i64()).unwrap_or(0);
 
     let rows = query(&format!(
-        "SELECT count() AS cnt FROM customer WHERE company_id = type::thing({}) GROUP ALL",
+        "SELECT count() AS cnt FROM customer WHERE company_id = type::record({}) GROUP ALL",
         sq(&company_id)
     ))
     .await
@@ -63,7 +63,7 @@ async fn fetch_dashboard(
 
     if let Some(sid) = &shop_id {
         data.open_shift = fetch_one(&format!(
-            "SELECT * FROM shift WHERE shop_id = type::thing({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+            "SELECT * FROM shift WHERE shop_id = type::record({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
             sq(sid)
         ))
         .await

@@ -11,7 +11,7 @@ pub async fn fetch_price_lists(user_id: String, company_id: String) -> Result<Ve
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM price_list WHERE company_id = type::thing({}) ORDER BY is_default DESC, name ASC",
+        "SELECT * FROM price_list WHERE company_id = type::record({}) ORDER BY is_default DESC, name ASC",
         sq(&company_id)
     ))
     .await
@@ -49,7 +49,7 @@ pub async fn save_price_list(
     // Източник за копиране: текущият default лист (преди създаване на нов).
     let source_id: Option<String> = if id.is_none() {
         let rows = query(&format!(
-            "SELECT id FROM price_list WHERE company_id = type::thing({}) AND is_default = true LIMIT 1",
+            "SELECT id FROM price_list WHERE company_id = type::record({}) AND is_default = true LIMIT 1",
             sq(&company_id)
         ))
         .await
@@ -66,7 +66,7 @@ pub async fn save_price_list(
     let list_id = match id {
         Some(id) => {
             query(&format!(
-                "UPDATE type::thing({}) SET name = {}, markup_pct = {}, round_to = {}, is_active = true",
+                "UPDATE type::record({}) SET name = {}, markup_pct = {}, round_to = {}, is_active = true",
                 sq(&id),
                 sq(&name),
                 sq_f64(markup_pct),
@@ -78,14 +78,14 @@ pub async fn save_price_list(
         }
         None => {
             let defs = query(&format!(
-                "SELECT id FROM price_list WHERE company_id = type::thing({}) AND is_default = true LIMIT 1",
+                "SELECT id FROM price_list WHERE company_id = type::record({}) AND is_default = true LIMIT 1",
                 sq(&company_id)
             ))
             .await
             .map_err(ServerFnError::new)?;
             let is_default = defs.is_empty();
             let created = query(&format!(
-                "CREATE price_list SET company_id = type::thing({}), name = {}, is_default = {}, is_active = true, markup_pct = {}, round_to = {}, created_at = time::now() RETURN AFTER",
+                "CREATE price_list SET company_id = type::record({}), name = {}, is_default = {}, is_active = true, markup_pct = {}, round_to = {}, created_at = time::now() RETURN AFTER",
                 sq(&company_id),
                 sq(&name),
                 is_default,
@@ -105,7 +105,7 @@ pub async fn save_price_list(
 
     if copy_prices && is_new {
         let prods: Vec<Product> = crate::db::fetch_all(&format!(
-            "SELECT id, price FROM product WHERE company_id = type::thing({}) AND is_active = true",
+            "SELECT id, price FROM product WHERE company_id = type::record({}) AND is_active = true",
             sq(&company_id)
         ))
         .await
@@ -114,7 +114,7 @@ pub async fn save_price_list(
         let mut map: HashMap<String, f64> = HashMap::new();
         if let Some(src) = &source_id {
             let rows = query(&format!(
-                "SELECT product_id, price FROM price_list_price WHERE price_list_id = type::thing({})",
+                "SELECT product_id, price FROM price_list_price WHERE price_list_id = type::record({})",
                 sq(src)
             ))
             .await
@@ -134,7 +134,7 @@ pub async fn save_price_list(
             let pid = p.id.clone().unwrap_or_default();
             let price = map.get(&pid).copied().unwrap_or(p.price);
             stmts.push(format!(
-                "CREATE price_list_price SET price_list_id = type::thing({}), product_id = type::thing({}), price = {}",
+                "CREATE price_list_price SET price_list_id = type::record({}), product_id = type::record({}), price = {}",
                 sq(&list_id),
                 sq(&pid),
                 crate::db_helpers::sq_f64(price)
@@ -162,7 +162,7 @@ pub async fn set_default_price_list(
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
     query(&format!(
-        "UPDATE price_list SET is_default = false WHERE company_id = type::thing({}); UPDATE type::thing({}) SET is_default = true",
+        "UPDATE price_list SET is_default = false WHERE company_id = type::record({}); UPDATE type::record({}) SET is_default = true",
         sq(&company_id),
         sq(&id)
     ))
@@ -184,7 +184,7 @@ pub async fn delete_price_list(
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
-    let rows = query(&format!("SELECT is_default FROM ONLY type::thing({})", sq(&id)))
+    let rows = query(&format!("SELECT is_default FROM ONLY type::record({})", sq(&id)))
         .await
         .map_err(ServerFnError::new)?;
     if rows
@@ -196,7 +196,7 @@ pub async fn delete_price_list(
         return Err(ServerFnError::new("Подразбиращият се лист не може да бъде изтрит."));
     }
     query(&format!(
-        "UPDATE customer SET price_list_id = NONE WHERE price_list_id = type::thing({}); UPDATE customer_group SET price_list_id = NONE WHERE price_list_id = type::thing({}); DELETE price_list_price WHERE price_list_id = type::thing({}); DELETE type::thing({})",
+        "UPDATE customer SET price_list_id = NONE WHERE price_list_id = type::record({}); UPDATE customer_group SET price_list_id = NONE WHERE price_list_id = type::record({}); DELETE price_list_price WHERE price_list_id = type::record({}); DELETE type::record({})",
         sq(&id),
         sq(&id),
         sq(&id),
@@ -223,7 +223,7 @@ pub async fn fetch_price_list_rows(
 
     require_member(&user_id, &company_id).await?;
     let prods: Vec<Product> = fetch_all(&format!(
-        "SELECT id, name, barcode, price, purchase_price FROM product WHERE company_id = type::thing({}) AND is_active = true ORDER BY name ASC",
+        "SELECT id, name, barcode, price, purchase_price FROM product WHERE company_id = type::record({}) AND is_active = true ORDER BY name ASC",
         sq(&company_id)
     ))
     .await
@@ -232,7 +232,7 @@ pub async fn fetch_price_list_rows(
     let mut map: HashMap<String, f64> = HashMap::new();
     if !price_list_id.is_empty() {
         let rows = query(&format!(
-            "SELECT product_id, price FROM price_list_price WHERE price_list_id = type::thing({})",
+            "SELECT product_id, price FROM price_list_price WHERE price_list_id = type::record({})",
             sq(&price_list_id)
         ))
         .await
@@ -286,7 +286,7 @@ pub async fn save_price_list_rows(
         return Err(ServerFnError::new("Изберете ценов лист."));
     }
     let mut stmts = vec![format!(
-        "DELETE price_list_price WHERE price_list_id = type::thing({})",
+        "DELETE price_list_price WHERE price_list_id = type::record({})",
         sq(&price_list_id)
     )];
     for r in rows {
@@ -294,7 +294,7 @@ pub async fn save_price_list_rows(
             return Err(ServerFnError::new("Невалидна цена."));
         }
         stmts.push(format!(
-            "CREATE price_list_price SET price_list_id = type::thing({}), product_id = type::thing({}), price = {}",
+            "CREATE price_list_price SET price_list_id = type::record({}), product_id = type::record({}), price = {}",
             sq(&price_list_id),
             sq(&r.product_id),
             sq_f64(r.price)
@@ -336,7 +336,7 @@ pub async fn apply_price_scheme(
 
     // Листът трябва да е на текущата фирма.
     let lists = query(&format!(
-        "SELECT id FROM price_list WHERE company_id = type::thing({})",
+        "SELECT id FROM price_list WHERE company_id = type::record({})",
         sq(&company_id)
     ))
     .await
@@ -349,11 +349,11 @@ pub async fn apply_price_scheme(
     }
 
     let cat_part = match category_id.as_deref().filter(|c| !c.is_empty()) {
-        Some(c) => format!(" AND category_id = type::thing({})", sq(c)),
+        Some(c) => format!(" AND category_id = type::record({})", sq(c)),
         None => String::new(),
     };
     let prods: Vec<Product> = crate::db::fetch_all(&format!(
-        "SELECT id, name, price, purchase_price FROM product WHERE company_id = type::thing({}) AND is_active = true{} ORDER BY name ASC",
+        "SELECT id, name, price, purchase_price FROM product WHERE company_id = type::record({}) AND is_active = true{} ORDER BY name ASC",
         sq(&company_id),
         cat_part
     ))
@@ -368,9 +368,9 @@ pub async fn apply_price_scheme(
             continue;
         }
         let new_price = scheme_price(p.purchase_price, p.price, markup_pct, round_to);
-        pids.push(format!("type::thing({})", sq(&pid)));
+        pids.push(format!("type::record({})", sq(&pid)));
         creates.push(format!(
-            "CREATE price_list_price SET price_list_id = type::thing({}), product_id = type::thing({}), price = {}",
+            "CREATE price_list_price SET price_list_id = type::record({}), product_id = type::record({}), price = {}",
             sq(&price_list_id),
             sq(&pid),
             sq_f64(new_price)
@@ -381,7 +381,7 @@ pub async fn apply_price_scheme(
     }
 
     let mut stmts = vec![format!(
-        "DELETE price_list_price WHERE price_list_id = type::thing({}) AND product_id IN [{}]",
+        "DELETE price_list_price WHERE price_list_id = type::record({}) AND product_id IN [{}]",
         sq(&price_list_id),
         pids.join(", ")
     )];
@@ -403,7 +403,7 @@ pub async fn fetch_customer_groups(
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT *, price_list_id.name AS price_list_name FROM customer_group WHERE company_id = type::thing({}) ORDER BY name ASC",
+        "SELECT *, price_list_id.name AS price_list_name FROM customer_group WHERE company_id = type::record({}) ORDER BY name ASC",
         sq(&company_id)
     ))
     .await
@@ -430,17 +430,17 @@ pub async fn save_customer_group(
         return Err(ServerFnError::new("Името е задължително."));
     }
     let list_part = match &price_list_id {
-        Some(l) if !l.is_empty() => format!("price_list_id = type::thing({})", sq(l)),
+        Some(l) if !l.is_empty() => format!("price_list_id = type::record({})", sq(l)),
         _ => "price_list_id = NONE".to_string(),
     };
     let fields = format!(
-        "company_id = type::thing({}), name = {}, {}, is_active = true",
+        "company_id = type::record({}), name = {}, {}, is_active = true",
         sq(&company_id),
         sq(&name),
         list_part
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE customer_group SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;
@@ -461,7 +461,7 @@ pub async fn delete_customer_group(
 
     require_permission(&user_id, &company_id, "customers.manage").await?;
     query(&format!(
-        "UPDATE customer SET group_id = NONE WHERE group_id = type::thing({}); DELETE type::thing({})",
+        "UPDATE customer SET group_id = NONE WHERE group_id = type::record({}); DELETE type::record({})",
         sq(&id),
         sq(&id)
     ))

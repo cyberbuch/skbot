@@ -12,7 +12,7 @@ async fn fetch_companies(user_id: String) -> Result<Vec<Company>, ServerFnError>
     use crate::db_helpers::sq;
 
     let user_rows = query(&format!(
-        "SELECT is_super_admin FROM ONLY type::thing({})",
+        "SELECT is_super_admin FROM ONLY type::record({})",
         sq(&user_id)
     ))
     .await
@@ -27,7 +27,7 @@ async fn fetch_companies(user_id: String) -> Result<Vec<Company>, ServerFnError>
         "SELECT * FROM company ORDER BY name ASC".to_string()
     } else {
         format!(
-            "SELECT * FROM company WHERE id IN (SELECT VALUE company_id FROM user_company_role WHERE user_id = type::thing({})) ORDER BY name ASC",
+            "SELECT * FROM company WHERE id IN (SELECT VALUE company_id FROM user_company_role WHERE user_id = type::record({})) ORDER BY name ASC",
             sq(&user_id)
         )
     };
@@ -72,7 +72,7 @@ async fn save_company(
     match id {
         Some(id) => {
             require_permission(&user_id, &id, "companies.manage").await?;
-            query(&format!("UPDATE type::thing({}) SET {}", sq(&id), fields))
+            query(&format!("UPDATE type::record({}) SET {}", sq(&id), fields))
                 .await
                 .map_err(ServerFnError::new)?;
         }
@@ -92,7 +92,7 @@ async fn save_company(
                 .to_string();
 
             let role_rows = query(&format!(
-                "CREATE role SET company_id = type::thing({}), name = 'Управител', description = 'Пълен достъп', permissions = [{}] RETURN AFTER",
+                "CREATE role SET company_id = type::record({}), name = 'Управител', description = 'Пълен достъп', permissions = [{}] RETURN AFTER",
                 sq(&company_id), perms.join(", ")
             ))
             .await
@@ -105,7 +105,7 @@ async fn save_company(
                 .to_string();
 
             query(&format!(
-                "CREATE user_company_role SET user_id = type::thing({}), company_id = type::thing({}), role_id = type::thing({})",
+                "CREATE user_company_role SET user_id = type::record({}), company_id = type::record({}), role_id = type::record({})",
                 sq(&user_id), sq(&company_id), sq(&role_id)
             ))
             .await
@@ -113,7 +113,7 @@ async fn save_company(
 
             // Подразбиращ се ценов лист за новата фирма („цени на дребно").
             query(&format!(
-                "CREATE price_list SET company_id = type::thing({}), name = 'Цени на дребно', is_default = true, is_active = true, created_at = time::now()",
+                "CREATE price_list SET company_id = type::record({}), name = 'Цени на дребно', is_default = true, is_active = true, created_at = time::now()",
                 sq(&company_id)
             ))
             .await
@@ -134,7 +134,7 @@ async fn toggle_company_active(user_id: String, id: String, active: bool) -> Res
 
     require_super_admin(&user_id).await?;
     query(&format!(
-        "UPDATE type::thing({}) SET is_active = {}",
+        "UPDATE type::record({}) SET is_active = {}",
         sq(&id), active
     ))
     .await

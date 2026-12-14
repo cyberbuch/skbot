@@ -14,7 +14,7 @@ pub async fn fetch_shop_groups(user_id: String, company_id: String) -> Result<Ve
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM shop_group WHERE company_id = type::thing({}) AND is_active = true ORDER BY sort_order ASC, name ASC",
+        "SELECT * FROM shop_group WHERE company_id = type::record({}) AND is_active = true ORDER BY sort_order ASC, name ASC",
         sq(&company_id)
     ))
     .await
@@ -42,11 +42,11 @@ async fn save_shop_group(
         return Err(ServerFnError::new("Името на групата е задължително."));
     }
     let fields = format!(
-        "company_id = type::thing({}), name = {}, description = {}, sort_order = {}, is_active = true",
+        "company_id = type::record({}), name = {}, description = {}, sort_order = {}, is_active = true",
         sq(&company_id), sq(&name), sq_opt(&description), sort_order
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE shop_group SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;
@@ -64,7 +64,7 @@ async fn delete_shop_group(user_id: String, company_id: String, id: String) -> R
 
     require_permission(&user_id, &company_id, "shops.manage").await?;
     let used = query(&format!(
-        "SELECT id FROM shop WHERE group_id = type::thing({}) AND is_active = true LIMIT 1",
+        "SELECT id FROM shop WHERE group_id = type::record({}) AND is_active = true LIMIT 1",
         sq(&id)
     ))
     .await
@@ -72,7 +72,7 @@ async fn delete_shop_group(user_id: String, company_id: String, id: String) -> R
     if !used.is_empty() {
         return Err(ServerFnError::new("Групата има обекти. Първо ги преместете в друга група."));
     }
-    query(&format!("UPDATE type::thing({}) SET is_active = false", sq(&id)))
+    query(&format!("UPDATE type::record({}) SET is_active = false", sq(&id)))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())
@@ -88,7 +88,7 @@ pub async fn fetch_shops(user_id: String, company_id: String) -> Result<Vec<Shop
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT *, group_id.name AS group_name FROM shop WHERE company_id = type::thing({}) ORDER BY name ASC",
+        "SELECT *, group_id.name AS group_name FROM shop WHERE company_id = type::record({}) ORDER BY name ASC",
         sq(&company_id)
     ))
     .await
@@ -123,16 +123,16 @@ async fn save_shop(
     }
 
     let group_part = match group_id.as_deref().filter(|g| !g.is_empty()) {
-        Some(g) => format!("group_id = type::thing({})", sq(g)),
+        Some(g) => format!("group_id = type::record({})", sq(g)),
         None => "group_id = NONE".to_string(),
     };
     let fields = format!(
-        "company_id = type::thing({}), {}, name = {}, address = {}, city = {}, phone = {}, mode = {}, is_active = true",
+        "company_id = type::record({}), {}, name = {}, address = {}, city = {}, phone = {}, mode = {}, is_active = true",
         sq(&company_id), group_part, sq(&name), sq_opt(&address), sq_opt(&city), sq_opt(&phone), sq(&mode)
     );
 
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE shop SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;
@@ -148,7 +148,7 @@ async fn toggle_shop_active(user_id: String, company_id: String, id: String, act
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "shops.manage").await?;
-    query(&format!("UPDATE type::thing({}) SET is_active = {}", sq(&id), active))
+    query(&format!("UPDATE type::record({}) SET is_active = {}", sq(&id), active))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())
@@ -164,7 +164,7 @@ pub async fn fetch_registers(user_id: String, company_id: String, shop_id: Strin
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM register WHERE shop_id = type::thing({}) ORDER BY name ASC",
+        "SELECT * FROM register WHERE shop_id = type::record({}) ORDER BY name ASC",
         sq(&shop_id)
     ))
     .await
@@ -191,11 +191,11 @@ async fn save_register(
     }
 
     let fields = format!(
-        "company_id = type::thing({}), shop_id = type::thing({}), name = {}, is_active = true",
+        "company_id = type::record({}), shop_id = type::record({}), name = {}, is_active = true",
         sq(&company_id), sq(&shop_id), sq(&name)
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE register SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;

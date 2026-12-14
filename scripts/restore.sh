@@ -13,10 +13,20 @@ P="${SURREAL_PASS:-root}"
 
 [ -f "$F" ] || { echo "File not found: $F" >&2; exit 1; }
 
+# SurrealDB 4.x /import requires `OPTION IMPORT;` as the first statement.
+# Dumps exported by 4.x already contain it; older 2.x dumps get it prepended.
+SRC="$F"
+if ! grep -qm1 'OPTION IMPORT' "$F"; then
+    TMP="$(mktemp)"
+    { echo "OPTION IMPORT;"; cat "$F"; } > "$TMP"
+    SRC="$TMP"
+    trap 'rm -f "$TMP"' EXIT
+fi
+
 echo "Importing $F into ns=$NS db=$DB ..."
 curl -fsS -u "$U:$P" \
   -H "surreal-ns: $NS" -H "surreal-db: $DB" \
-  -H "Content-Type: application/json" -H "Accept: application/json" \
-  -X POST "$URL/import" --data-binary "@$F"
+  -H "Content-Type: text/plain" -H "Accept: application/json" \
+  -X POST "$URL/import" --data-binary "@$SRC"
 
 echo "Restore complete."

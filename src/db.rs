@@ -1,26 +1,31 @@
 #![cfg(feature = "server")]
 
 use crate::error::{AppError, Result};
-use reqwest::Client;
 use serde_json::Value;
 use std::env;
 use std::sync::LazyLock;
 use std::time::Duration;
+use surrealdb::engine::any::{connect, Any};
+use surrealdb::opt::auth::Root;
+use surrealdb::Surreal;
+use tokio::sync::OnceCell;
 use tracing::{debug, error, info, instrument, warn};
 
-static HTTP: LazyLock<Client> = LazyLock::new(|| {
-    Client::builder()
-        .timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(10)
-        .pool_idle_timeout(Duration::from_secs(60))
-        .build()
-        .expect("Failed to create HTTP client")
-});
+type Db = Surreal<Any>;
+
+static DB: OnceCell<Db> = OnceCell::const_new();
 
 static CONFIG: LazyLock<DbConfig> = LazyLock::new(|| {
     dotenvy::dotenv().ok();
+    // Accepts "http://host:8000", "http://host:8000/sql" (legacy) or "ws://host:8000".
+    let raw = env::var("SURREAL_URL").unwrap_or_else(|_| "http://127.0.0.1:8000".to_string());
+    let url = raw
+        .trim_end_matches('/')
+        .trim_end_matches("/sql")
+        .trim_end_matches('/')
+        .to_string();
     DbConfig {
-        url: env::var("SURREAL_URL").unwrap_or_else(|_| "http://127.0.0.1:8000/sql".to_string()),
+        url,
         ns: env::var("SURREAL_NS").unwrap_or_else(|_| "skpos".to_string()),
         db: env::var("SURREAL_DB").unwrap_or_else(|_| "skpos".to_string()),
         user: env::var("SURREAL_USER").unwrap_or_else(|_| "root".to_string()),
@@ -36,8 +41,58 @@ struct DbConfig {
     pass: String,
 }
 
-/// Execute SQL and return one result set per statement envelope.
-/// Every envelope must have status OK, otherwise the whole call fails.
+async fn client() -> std::result::Result<&'static Db, QueryFailure> {
+    DB.get_or_try_init(|| async {
+        let db = connect(CONFIG.url.as_str())
+            .await
+            .map_err(|e| QueryFailure::transient(format!("Connect failed: {}", e.message())))?;
+        db.signin(Root {
+            username: CONFIG.user.clone(),
+            password: CONFIG.pass.clone(),
+        })
+        .await
+        .map_err(|e| QueryFailure::fatal(format!("Sign-in failed: {}", e.message())))?;
+        db.use_ns(&CONFIG.ns)
+            .use_db(&CONFIG.db)
+            .await
+            .map_err(|e| QueryFailure::fatal(format!("Namespace select failed: {}", e.message())))?;
+        Ok(db)
+    })
+    .await
+}
+
+struct QueryFailure {
+    error: AppError,
+    retryable: bool,
+}
+
+impl QueryFailure {
+    fn transient(msg: String) -> Self {
+        QueryFailure {
+            error: AppError::Database(msg),
+            retryable: true,
+        }
+    }
+
+    fn fatal(msg: String) -> Self {
+        QueryFailure {
+            error: AppError::Database(msg),
+            retryable: false,
+        }
+    }
+
+    /// Transport-level failures are worth one more attempt; a bad query is not.
+    fn from_query_error(e: surrealdb::Error) -> Self {
+        let retryable = !(e.is_validation() || e.is_query() || e.is_not_allowed() || e.is_not_found());
+        QueryFailure {
+            error: AppError::Database(format!("Query failed: {}", e.message())),
+            retryable,
+        }
+    }
+}
+
+/// Execute SQL and return one result set per statement.
+/// Every statement must succeed, otherwise the whole call fails.
 #[instrument(skip(sql), fields(query_len = sql.len()))]
 pub async fn query_multi(sql: &str) -> Result<Vec<Vec<Value>>> {
     debug!("Executing query");
@@ -45,39 +100,43 @@ pub async fn query_multi(sql: &str) -> Result<Vec<Vec<Value>>> {
     let max_retries = 3u32;
 
     for attempt in 0..=max_retries {
-        let resp = HTTP
-            .post(&CONFIG.url)
-            .basic_auth(&CONFIG.user, Some(&CONFIG.pass))
-            .header("surreal-ns", &CONFIG.ns)
-            .header("surreal-db", &CONFIG.db)
-            .header("Accept", "application/json")
-            .body(sql.to_string())
-            .send()
-            .await?;
-
-        let status = resp.status();
-
-        if status.is_success() {
-            return parse_envelopes(resp).await;
+        match execute(sql).await {
+            Ok(out) => {
+                debug!(statements = out.len(), "Query returned results");
+                return Ok(out);
+            }
+            Err(f) if f.retryable && attempt < max_retries => {
+                warn!(
+                    attempt = attempt + 1,
+                    max_retries = max_retries,
+                    error = %f.error,
+                    "Transient database error, retrying..."
+                );
+                tokio::time::sleep(Duration::from_millis(100 * 2u64.pow(attempt))).await;
+            }
+            Err(f) => {
+                error!(error = %f.error, "Database request failed");
+                return Err(f.error);
+            }
         }
-
-        if status.is_server_error() && attempt < max_retries {
-            warn!(
-                attempt = attempt + 1,
-                max_retries = max_retries,
-                status = status.as_u16(),
-                "Server error, retrying..."
-            );
-            tokio::time::sleep(Duration::from_millis(100 * 2u64.pow(attempt))).await;
-            continue;
-        }
-
-        let body = resp.text().await.unwrap_or_default();
-        error!(status = status.as_u16(), body = %body, "Database request failed");
-        return Err(AppError::Database(format!("HTTP {}: {}", status, body)));
     }
 
     Err(AppError::Database("Max retries exceeded".to_string()))
+}
+
+async fn execute(sql: &str) -> std::result::Result<Vec<Vec<Value>>, QueryFailure> {
+    let db = client().await?;
+    let mut response = db.query(sql).await.map_err(QueryFailure::from_query_error)?;
+
+    let mut out = Vec::with_capacity(response.num_statements());
+    for i in 0..response.num_statements() {
+        out.push(
+            response
+                .take::<Vec<Value>>(i)
+                .map_err(|e| QueryFailure::fatal(format!("Query failed: {}", e.message())))?,
+        );
+    }
+    Ok(out)
 }
 
 /// Execute SQL and return the first statement's result set.
@@ -88,44 +147,6 @@ pub async fn query(sql: &str) -> Result<Vec<Value>> {
     } else {
         all.remove(0)
     })
-}
-
-async fn parse_envelopes(resp: reqwest::Response) -> Result<Vec<Vec<Value>>> {
-    let body: Value = resp.json().await?;
-
-    let envelopes = body
-        .as_array()
-        .ok_or_else(|| AppError::Json("Expected array response".to_string()))?;
-
-    let mut out = Vec::with_capacity(envelopes.len());
-    for envelope in envelopes {
-        let status = envelope
-            .get("status")
-            .and_then(|s: &Value| s.as_str())
-            .unwrap_or("");
-
-        if status != "OK" {
-            let detail = envelope
-                .get("result")
-                .map(|v: &Value| v.to_string())
-                .unwrap_or_default();
-            error!(detail = %detail, "Query failed");
-            return Err(AppError::Database(format!("Query failed: {}", detail)));
-        }
-
-        let result = envelope
-            .get("result")
-            .cloned()
-            .unwrap_or(Value::Array(vec![]));
-
-        match result {
-            Value::Array(arr) => out.push(arr),
-            other => out.push(vec![other]),
-        }
-    }
-
-    debug!(statements = out.len(), "Query returned results");
-    Ok(out)
 }
 
 fn wrap_transaction(statements: Vec<String>) -> String {
@@ -141,14 +162,30 @@ fn wrap_transaction(statements: Vec<String>) -> String {
     sql
 }
 
+/// The wrapped query also yields result slots for BEGIN and COMMIT;
+/// the old HTTP endpoint did not, so both are dropped to keep the contract.
+fn strip_transaction_slots(mut all: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
+    if all.len() >= 2 {
+        all.pop();
+        all.remove(0);
+    }
+    all
+}
+
 pub async fn transaction(statements: Vec<String>) -> Result<Vec<Value>> {
-    query(&wrap_transaction(statements)).await
+    let mut all = transaction_multi(statements).await?;
+    Ok(if all.is_empty() {
+        Vec::new()
+    } else {
+        all.remove(0)
+    })
 }
 
 /// Run statements in a transaction; returns one result set per statement.
-/// Index 0 is BEGIN, the last index is COMMIT — statement results start at 1.
 pub async fn transaction_multi(statements: Vec<String>) -> Result<Vec<Vec<Value>>> {
-    query_multi(&wrap_transaction(statements)).await
+    Ok(strip_transaction_slots(
+        query_multi(&wrap_transaction(statements)).await?,
+    ))
 }
 
 pub async fn fetch_all<T: serde::de::DeserializeOwned>(sql: &str) -> Result<Vec<T>> {
@@ -168,7 +205,6 @@ pub async fn fetch_one<T: serde::de::DeserializeOwned>(sql: &str) -> Result<Opti
 }
 
 pub async fn init() -> Result<()> {
-    let _ = &*HTTP;
     let _ = &*CONFIG;
     info!(
         url = %CONFIG.url,

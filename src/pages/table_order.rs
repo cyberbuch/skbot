@@ -18,13 +18,13 @@ async fn fetch_table_context(
 
     require_member(&user_id, &company_id).await?;
 
-    let table: RestaurantTable = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&table_id)))
+    let table: RestaurantTable = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&table_id)))
         .await
         .map_err(ServerFnError::new)?
         .ok_or_else(|| ServerFnError::new("Масата не е намерена."))?;
 
     let sale: Option<Sale> = fetch_one(&format!(
-        "SELECT * FROM sale WHERE table_id = type::thing({}) AND status = 'open' LIMIT 1",
+        "SELECT * FROM sale WHERE table_id = type::record({}) AND status = 'open' LIMIT 1",
         sq(&table_id)
     ))
     .await
@@ -32,7 +32,7 @@ async fn fetch_table_context(
 
     let lines = match &sale {
         Some(s) => fetch_all(&format!(
-            "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+            "SELECT * FROM sale_line WHERE sale_id = type::record({})",
             sq(s.id.as_deref().unwrap_or_default())
         ))
         .await
@@ -91,13 +91,13 @@ async fn save_table_order(
     let vat_total = round2(vat_total);
     let discount_total = round2(subtotal - total);
 
-    let table: RestaurantTable = crate::db::fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&table_id)))
+    let table: RestaurantTable = crate::db::fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&table_id)))
         .await
         .map_err(ServerFnError::new)?
         .ok_or_else(|| ServerFnError::new("Масата не е намерена."))?;
 
     let existing: Option<Sale> = crate::db::fetch_one(&format!(
-        "SELECT * FROM sale WHERE table_id = type::thing({}) AND status = 'open' LIMIT 1",
+        "SELECT * FROM sale WHERE table_id = type::record({}) AND status = 'open' LIMIT 1",
         sq(&table_id)
     ))
     .await
@@ -107,7 +107,7 @@ async fn save_table_order(
         Some(s) => s.id.clone().unwrap_or_default(),
         None => {
             let created = query(&format!(
-                "CREATE sale SET company_id = type::thing({}), shop_id = type::thing({}), table_id = type::thing({}), register_id = NONE, shift_id = NONE, number = 0, kind = 'sale', status = 'open', user_id = type::thing({}), subtotal = 0, discount_total = 0, total = 0, vat_total = 0, paid_total = 0, payment_status = 'unpaid', created_at = time::now() RETURN AFTER",
+                "CREATE sale SET company_id = type::record({}), shop_id = type::record({}), table_id = type::record({}), register_id = NONE, shift_id = NONE, number = 0, kind = 'sale', status = 'open', user_id = type::record({}), subtotal = 0, discount_total = 0, total = 0, vat_total = 0, paid_total = 0, payment_status = 'unpaid', created_at = time::now() RETURN AFTER",
                 sq(&company_id), sq(&shop_id), sq(&table_id), sq(&user_id)
             ))
             .await
@@ -122,7 +122,7 @@ async fn save_table_order(
     };
 
     let old_lines: Vec<SaleLine> = crate::db::fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
         sq(&sale_id)
     ))
     .await
@@ -130,10 +130,10 @@ async fn save_table_order(
 
     let mut statements = vec![
         format!(
-            "UPDATE type::thing({}) SET subtotal = {}, discount_total = {}, total = {}, vat_total = {}, note = {}",
+            "UPDATE type::record({}) SET subtotal = {}, discount_total = {}, total = {}, vat_total = {}, note = {}",
             sq(&sale_id), sq_f64(subtotal), sq_f64(discount_total), sq_f64(total), sq_f64(vat_total), sq_opt(&note)
         ),
-        format!("DELETE sale_line WHERE sale_id = type::thing({})", sq(&sale_id)),
+        format!("DELETE sale_line WHERE sale_id = type::record({})", sq(&sale_id)),
     ];
 
     for line in &lines {
@@ -141,7 +141,7 @@ async fn save_table_order(
         let line_total = crate::pricing::line_total(gross, line.discount_pct, &line.discount_mode);
         let (net, vat) = vat_split(line_total, line.vat_rate);
         statements.push(format!(
-            "CREATE sale_line SET sale_id = type::thing({}), product_id = type::thing({}), product_name = {}, qty = {}, unit_price = {}, discount_pct = {}, discount_mode = {}, vat_rate = {}, net_amount = {}, vat_amount = {}, total = {}",
+            "CREATE sale_line SET sale_id = type::record({}), product_id = type::record({}), product_name = {}, qty = {}, unit_price = {}, discount_pct = {}, discount_mode = {}, vat_rate = {}, net_amount = {}, vat_amount = {}, total = {}",
             sq(&sale_id), sq(&line.product_id), sq(&line.name), sq_f64(line.qty), sq_f64(line.unit_price),
             sq_f64(line.discount_pct), sq(&crate::pricing::normalize_mode(&line.discount_mode)),
             sq_f64(line.vat_rate), sq_f64(net), sq_f64(vat), sq_f64(line_total)
@@ -163,7 +163,7 @@ async fn save_table_order(
     }
     if !kot_items.is_empty() {
         statements.push(format!(
-            "CREATE kitchen_order SET company_id = type::thing({}), shop_id = type::thing({}), table_id = type::thing({}), table_name = {}, sale_id = type::thing({}), items = [{}], status = 'new', created_at = time::now()",
+            "CREATE kitchen_order SET company_id = type::record({}), shop_id = type::record({}), table_id = type::record({}), table_name = {}, sale_id = type::record({}), items = [{}], status = 'new', created_at = time::now()",
             sq(&company_id), sq(&shop_id), sq(&table_id), sq(&table.name), sq(&sale_id), kot_items.join(", ")
         ));
     }
@@ -188,7 +188,7 @@ async fn settle_table_sale(
 
     require_permission(&user_id, &company_id, "pos.sell").await?;
 
-    let sale: Sale = crate::db::fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&sale_id)))
+    let sale: Sale = crate::db::fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
         .await
         .map_err(ServerFnError::new)?
         .ok_or_else(|| ServerFnError::new("Поръчката не е намерена."))?;
@@ -197,7 +197,7 @@ async fn settle_table_sale(
     }
 
     let open_shift: Option<serde_json::Value> = crate::db::fetch_one(&format!(
-        "SELECT id, register_id, opened_at FROM shift WHERE shop_id = type::thing({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+        "SELECT id, register_id, opened_at FROM shift WHERE shop_id = type::record({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
         sq(&sale.shop_id)
     ))
     .await
@@ -223,7 +223,7 @@ async fn settle_table_sale(
     let payment_status = if paid_total >= sale.total { "paid" } else { "partial" };
 
     let lines: Vec<SaleLine> = crate::db::fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
         sq(&sale_id)
     ))
     .await
@@ -233,14 +233,14 @@ async fn settle_table_sale(
     let mut statements = vec![
         format!("LET $num = (UPSERT counter:{} SET seq = (seq ?? 0) + 1 RETURN AFTER)[0].seq", shop_key),
         format!(
-            "UPDATE type::thing({}) SET number = $num, status = 'completed', shift_id = type::thing({}), register_id = type::thing({}), paid_total = {}, payment_status = {}",
+            "UPDATE type::record({}) SET number = $num, status = 'completed', shift_id = type::record({}), register_id = type::record({}), paid_total = {}, payment_status = {}",
             sq(&sale_id), sq(&shift_id), sq(&register_id), sq_f64(paid_total), sq(payment_status)
         ),
     ];
 
     for line in &lines {
         if let Some(pid) = line.product_id.as_deref().filter(|p| !p.is_empty()) {
-            let prod = query(&format!("SELECT track_stock, is_service FROM ONLY type::thing({})", sq(pid)))
+            let prod = query(&format!("SELECT track_stock, is_service FROM ONLY type::record({})", sq(pid)))
                 .await
                 .map_err(ServerFnError::new)?;
             let tracked = prod.first().and_then(|v| v.get("track_stock")).and_then(|v| v.as_bool()).unwrap_or(false)
@@ -248,11 +248,11 @@ async fn settle_table_sale(
             if tracked {
                 let stock_key = format!("{}_{}", shop_key, record_key(pid));
                 statements.push(format!(
-                    "UPSERT stock:{} SET shop_id = type::thing({}), product_id = type::thing({}), qty = (qty ?? 0) - {}",
+                    "UPSERT stock:{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) - {}",
                     stock_key, sq(&sale.shop_id), sq(pid), sq_f64(line.qty)
                 ));
                 statements.push(format!(
-                    "CREATE stock_move SET company_id = type::thing({}), shop_id = type::thing({}), product_id = type::thing({}), qty = -{}, kind = 'sale', ref_id = type::thing({}), user_id = type::thing({}), created_at = time::now()",
+                    "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = -{}, kind = 'sale', ref_id = type::record({}), user_id = type::record({}), created_at = time::now()",
                     sq(&company_id), sq(&sale.shop_id), sq(pid), sq_f64(line.qty), sq(&sale_id), sq(&user_id)
                 ));
             }
@@ -262,17 +262,17 @@ async fn settle_table_sale(
     for (method, amount) in &payments {
         if *amount > 0.0 {
             statements.push(format!(
-                "CREATE payment SET sale_id = type::thing({}), method = {}, amount = {}, created_at = time::now()",
+                "CREATE payment SET sale_id = type::record({}), method = {}, amount = {}, created_at = time::now()",
                 sq(&sale_id), sq(method), sq_f64(*amount)
             ));
         }
     }
 
     statements.push(format!(
-        "UPDATE kitchen_order SET status = 'served' WHERE sale_id = type::thing({}) AND status != 'served'",
+        "UPDATE kitchen_order SET status = 'served' WHERE sale_id = type::record({}) AND status != 'served'",
         sq(&sale_id)
     ));
-    statements.push(format!("SELECT * FROM ONLY type::thing({})", sq(&sale_id)));
+    statements.push(format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)));
 
     let results = transaction_multi(statements).await.map_err(ServerFnError::new)?;
     let row = results

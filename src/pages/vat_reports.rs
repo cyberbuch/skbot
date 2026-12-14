@@ -29,22 +29,22 @@ async fn fetch_vat_report(
     let (from_dt, to_dt) = date_bounds(&from, &to)?;
 
     let shop_filter = match (&shop_id, &group_id) {
-        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::thing({})", sq(sid)),
+        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::record({})", sq(sid)),
         (_, Some(gid)) if !gid.is_empty() => format!(
-            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::thing({}))",
+            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record({}))",
             sq(gid)
         ),
         _ => String::new(),
     };
     let sales: Vec<Sale> = fetch_all(&format!(
-        "SELECT *, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM sale WHERE company_id = type::thing({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
+        "SELECT *, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM sale WHERE company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
         sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
     ))
     .await
     .map_err(ServerFnError::new)?;
 
     let lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id IN (SELECT VALUE id FROM sale WHERE company_id = type::thing({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}))",
+        "SELECT * FROM sale_line WHERE sale_id IN (SELECT VALUE id FROM sale WHERE company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}))",
         sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
     ))
     .await

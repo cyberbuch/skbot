@@ -67,7 +67,7 @@ docker compose up -d --build    # skpos → http://localhost:8090, SurrealDB vol
 docker compose logs -f skpos
 ```
 
-Requires: Rust toolchain, `dx` (Dioxus CLI 0.7), `surreal` 2.x for local dev;
+Requires: Rust toolchain, `dx` (Dioxus CLI 0.7), `surreal` 4.x for local dev (server 3.0+ required by the Rust SDK);
 Docker + compose for containers. Migrations run automatically at server start.
 Default login (seeded on first start): **admin@skpos.bg / admin** — change it
 immediately.

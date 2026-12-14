@@ -16,7 +16,7 @@ async fn fetch_invoice_data(
 
     let data = crate::pages::receipt::fetch_receipt(user_id, company_id, sale_id.clone()).await?;
     let original = match data.sale.original_sale_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(oid) => fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(oid)))
+        Some(oid) => fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(oid)))
             .await
             .map_err(ServerFnError::new)?,
         None => None,

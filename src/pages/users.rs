@@ -67,7 +67,7 @@ async fn toggle_user_active(user_id: String, id: String, active: bool) -> Result
     use crate::server::guard::require_super_admin;
 
     require_super_admin(&user_id).await?;
-    query(&format!("UPDATE type::thing({}) SET is_active = {}", sq(&id), active))
+    query(&format!("UPDATE type::record({}) SET is_active = {}", sq(&id), active))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())
@@ -83,7 +83,7 @@ async fn fetch_memberships(user_id: String, company_id: String) -> Result<Vec<Me
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT id, user_id, company_id, role_id, user_id.name AS user_name, user_id.email AS user_email, role_id.name AS role_name FROM user_company_role WHERE company_id = type::thing({}) ORDER BY user_name ASC",
+        "SELECT id, user_id, company_id, role_id, user_id.name AS user_name, user_id.email AS user_email, role_id.name AS role_name FROM user_company_role WHERE company_id = type::record({}) ORDER BY user_name ASC",
         sq(&company_id)
     ))
     .await
@@ -117,7 +117,7 @@ async fn add_membership(
         .to_string();
 
     let existing = query(&format!(
-        "SELECT id FROM user_company_role WHERE user_id = type::thing({}) AND company_id = type::thing({})",
+        "SELECT id FROM user_company_role WHERE user_id = type::record({}) AND company_id = type::record({})",
         sq(&target_id), sq(&company_id)
     ))
     .await
@@ -129,10 +129,10 @@ async fn add_membership(
     let role_part = if role_id.is_empty() {
         "role_id = NONE".to_string()
     } else {
-        format!("role_id = type::thing({})", sq(&role_id))
+        format!("role_id = type::record({})", sq(&role_id))
     };
     query(&format!(
-        "CREATE user_company_role SET user_id = type::thing({}), company_id = type::thing({}), {}",
+        "CREATE user_company_role SET user_id = type::record({}), company_id = type::record({}), {}",
         sq(&target_id), sq(&company_id), role_part
     ))
     .await
@@ -157,9 +157,9 @@ async fn set_membership_role(
     let role_part = if role_id.is_empty() {
         "role_id = NONE".to_string()
     } else {
-        format!("role_id = type::thing({})", sq(&role_id))
+        format!("role_id = type::record({})", sq(&role_id))
     };
-    query(&format!("UPDATE type::thing({}) SET {}", sq(&membership_id), role_part))
+    query(&format!("UPDATE type::record({}) SET {}", sq(&membership_id), role_part))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())
@@ -175,7 +175,7 @@ async fn remove_membership(user_id: String, company_id: String, membership_id: S
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "users.manage").await?;
-    query(&format!("DELETE type::thing({})", sq(&membership_id)))
+    query(&format!("DELETE type::record({})", sq(&membership_id)))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())
@@ -191,7 +191,7 @@ async fn fetch_roles_min(user_id: String, company_id: String) -> Result<Vec<Role
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM role WHERE company_id = type::thing({}) ORDER BY name ASC",
+        "SELECT * FROM role WHERE company_id = type::record({}) ORDER BY name ASC",
         sq(&company_id)
     ))
     .await

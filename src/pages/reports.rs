@@ -36,15 +36,15 @@ async fn fetch_report(
     let (from_dt, to_dt) = date_bounds(&from, &to)?;
 
     let shop_filter = match (&shop_id, &group_id) {
-        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::thing({})", sq(sid)),
+        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::record({})", sq(sid)),
         (_, Some(gid)) if !gid.is_empty() => format!(
-            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::thing({}))",
+            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record({}))",
             sq(gid)
         ),
         _ => String::new(),
     };
     let sale_where = format!(
-        "company_id = type::thing({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({})",
+        "company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({})",
         sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
     );
     let sale_ids = format!("(SELECT VALUE id FROM sale WHERE {})", sale_where);
@@ -142,7 +142,7 @@ async fn fetch_report(
         .collect();
 
     let rows = query(&format!(
-        "SELECT math::sum(amount) AS total FROM expense WHERE company_id = type::thing({}) AND date >= {} AND date <= {} GROUP ALL",
+        "SELECT math::sum(amount) AS total FROM expense WHERE company_id = type::record({}) AND date >= {} AND date <= {} GROUP ALL",
         sq(&company_id), sq(&from), sq(&to)
     ))
     .await
@@ -171,15 +171,15 @@ async fn export_sales_csv(
     require_permission(&user_id, &company_id, "reports.view").await?;
     let (from_dt, to_dt) = date_bounds(&from, &to)?;
     let shop_filter = match (&shop_id, &group_id) {
-        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::thing({})", sq(sid)),
+        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::record({})", sq(sid)),
         (_, Some(gid)) if !gid.is_empty() => format!(
-            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::thing({}))",
+            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record({}))",
             sq(gid)
         ),
         _ => String::new(),
     };
     let sales: Vec<Sale> = fetch_all(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM sale WHERE company_id = type::thing({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
+        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM sale WHERE company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
         sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
     ))
     .await
@@ -222,15 +222,15 @@ async fn export_sales_xlsx(
     require_permission(&user_id, &company_id, "reports.view").await?;
     let (from_dt, to_dt) = date_bounds(&from, &to)?;
     let shop_filter = match (&shop_id, &group_id) {
-        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::thing({})", sq(sid)),
+        (Some(sid), _) if !sid.is_empty() => format!(" AND shop_id = type::record({})", sq(sid)),
         (_, Some(gid)) if !gid.is_empty() => format!(
-            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::thing({}))",
+            " AND shop_id IN (SELECT VALUE id FROM shop WHERE group_id = type::record({}))",
             sq(gid)
         ),
         _ => String::new(),
     };
     let sales: Vec<Sale> = fetch_all(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM sale WHERE company_id = type::thing({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
+        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM sale WHERE company_id = type::record({}){} AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime({}) AND created_at <= type::datetime({}) ORDER BY created_at ASC",
         sq(&company_id), shop_filter, sq(&from_dt), sq(&to_dt)
     ))
     .await

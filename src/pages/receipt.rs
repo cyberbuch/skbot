@@ -96,7 +96,7 @@ pub async fn fetch_receipt(user_id: String, company_id: String, sale_id: String)
     require_member(&user_id, &company_id).await?;
 
     let sale: crate::models::Sale = fetch_one(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM ONLY type::thing({})",
+        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name FROM ONLY type::record({})",
         sq(&sale_id)
     ))
     .await
@@ -104,26 +104,26 @@ pub async fn fetch_receipt(user_id: String, company_id: String, sale_id: String)
     .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
 
     let lines = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
         sq(&sale_id)
     ))
     .await
     .map_err(ServerFnError::new)?;
 
     let payments = fetch_all(&format!(
-        "SELECT * FROM payment WHERE sale_id = type::thing({})",
+        "SELECT * FROM payment WHERE sale_id = type::record({})",
         sq(&sale_id)
     ))
     .await
     .map_err(ServerFnError::new)?;
 
-    let company = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&company_id)))
+    let company = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&company_id)))
         .await
         .map_err(ServerFnError::new)?
         .unwrap_or_default();
 
     let shop = fetch_one(&format!(
-        "SELECT * FROM ONLY type::thing({})",
+        "SELECT * FROM ONLY type::record({})",
         sq(&sale.shop_id)
     ))
     .await
@@ -131,14 +131,14 @@ pub async fn fetch_receipt(user_id: String, company_id: String, sale_id: String)
     .unwrap_or_default();
 
     let customer = match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
-        Some(cid) => fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(cid)))
+        Some(cid) => fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(cid)))
             .await
             .map_err(ServerFnError::new)?,
         None => None,
     };
 
     let settings: Vec<crate::models::Setting> = fetch_all(&format!(
-        "SELECT * FROM setting WHERE company_id = type::thing({}) AND (key = 'receipt_header' OR key = 'receipt_footer')",
+        "SELECT * FROM setting WHERE company_id = type::record({}) AND (key = 'receipt_header' OR key = 'receipt_footer')",
         sq(&company_id)
     ))
     .await

@@ -15,12 +15,12 @@ pub async fn log(
     let uid = if user_id.is_empty() {
         "NONE".to_string()
     } else {
-        format!("type::thing({})", sq(user_id))
+        format!("type::record({})", sq(user_id))
     };
     let cid = if company_id.is_empty() {
         "NONE".to_string()
     } else {
-        format!("type::thing({})", sq(company_id))
+        format!("type::record({})", sq(company_id))
     };
     let sql = format!(
         "CREATE audit SET at = time::now(), user_id = {}, company_id = {}, action = {}, entity = {}, entity_id = {}, details = {}",

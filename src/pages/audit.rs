@@ -34,7 +34,7 @@ pub async fn fetch_audit(
     );
     let mut conds: Vec<String> = vec![];
     if !company_id.is_empty() {
-        conds.push(format!("company_id = type::thing({})", sq(&company_id)));
+        conds.push(format!("company_id = type::record({})", sq(&company_id)));
     }
     if !action_filter.trim().is_empty() {
         conds.push(format!("action CONTAINS {}", sq(&action_filter.trim())));

@@ -25,11 +25,11 @@ pub async fn fetch_outstanding(
     let today = crate::models::sofia_today();
 
     let cond = match &customer_id {
-        Some(c) if !c.is_empty() => format!(" AND customer_id = type::thing({})", sq(c)),
+        Some(c) if !c.is_empty() => format!(" AND customer_id = type::record({})", sq(c)),
         _ => String::new(),
     };
     let sql = format!(
-        "SELECT id, number, kind, doc_type, customer_id, customer_id.name AS customer_name, total, paid_total, due_date, payment_status, created_at FROM sale WHERE company_id = type::thing({}) AND status = 'completed' AND payment_status != 'paid' AND merged_into_id = NONE{} ORDER BY created_at ASC",
+        "SELECT id, number, kind, doc_type, customer_id, customer_id.name AS customer_name, total, paid_total, due_date, payment_status, created_at FROM sale WHERE company_id = type::record({}) AND status = 'completed' AND payment_status != 'paid' AND merged_into_id = NONE{} ORDER BY created_at ASC",
         sq(&company_id),
         cond
     );
@@ -69,7 +69,7 @@ pub async fn record_payment(
         return Err(ServerFnError::new("Невалидна сума."));
     }
 
-    let sale: Sale = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&sale_id)))
+    let sale: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
         .await
         .map_err(ServerFnError::new)?
         .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
@@ -108,10 +108,10 @@ pub async fn record_payment(
     };
     let mut statements = vec![
         format!(
-            "CREATE payment SET sale_id = type::thing({}), customer_id = {}, method = {}, amount = {}, note = {}, created_at = time::now()",
+            "CREATE payment SET sale_id = type::record({}), customer_id = {}, method = {}, amount = {}, note = {}, created_at = time::now()",
             sq(&sale_id),
             match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
-                Some(c) => format!("type::thing({})", sq(c)),
+                Some(c) => format!("type::record({})", sq(c)),
                 None => "NONE".to_string(),
             },
             sq(&payment.method),
@@ -119,7 +119,7 @@ pub async fn record_payment(
             sq_opt(&payment.note)
         ),
         format!(
-            "UPDATE type::thing({}) SET paid_total = {}, payment_status = {}",
+            "UPDATE type::record({}) SET paid_total = {}, payment_status = {}",
             sq(&sale_id),
             sq_f64(new_paid),
             sq(status)
@@ -129,7 +129,7 @@ pub async fn record_payment(
     // ако документът вече е от същата смяна (там се броят от X отчета).
     if method == "cash" && !shop_id.is_empty() {
         let shifts = query(&format!(
-            "SELECT id, opened_at FROM shift WHERE shop_id = type::thing({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+            "SELECT id, opened_at FROM shift WHERE shop_id = type::record({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
             sq(&shop_id)
         ))
         .await
@@ -137,7 +137,7 @@ pub async fn record_payment(
         if let Some(shift) = shifts.first().and_then(|v| v.get("id")).and_then(|v| v.as_str()) {
             if sale.shift_id.as_deref() != Some(shift) {
                 statements.push(format!(
-                    "CREATE cash_move SET shift_id = type::thing({}), kind = 'in', amount = {}, reason = {}, user_id = type::thing({}), created_at = time::now()",
+                    "CREATE cash_move SET shift_id = type::record({}), kind = 'in', amount = {}, reason = {}, user_id = type::record({}), created_at = time::now()",
                     sq(shift),
                     sq_f64(amount),
                     sq(&format!("Плащане по документ №{}", sale.number)),
@@ -164,11 +164,11 @@ pub async fn fetch_supplier_outstanding(
 
     require_member(&user_id, &company_id).await?;
     let cond = match &supplier_id {
-        Some(s) if !s.is_empty() => format!(" AND supplier_id = type::thing({})", sq(s)),
+        Some(s) if !s.is_empty() => format!(" AND supplier_id = type::record({})", sq(s)),
         _ => String::new(),
     };
     fetch_all(&format!(
-        "SELECT *, supplier_id.name AS supplier_name FROM purchase WHERE company_id = type::thing({}) AND status = 'received' AND paid_total < total{} ORDER BY created_at ASC",
+        "SELECT *, supplier_id.name AS supplier_name FROM purchase WHERE company_id = type::record({}) AND status = 'received' AND paid_total < total{} ORDER BY created_at ASC",
         sq(&company_id),
         cond
     ))
@@ -202,7 +202,7 @@ pub async fn record_supplier_payment(
         return Err(ServerFnError::new("Невалидна сума."));
     }
     let purchase: Purchase = fetch_one(&format!(
-        "SELECT * FROM ONLY type::thing({})",
+        "SELECT * FROM ONLY type::record({})",
         sq(&purchase_id)
     ))
     .await
@@ -225,7 +225,7 @@ pub async fn record_supplier_payment(
     let bank: (Option<String>, Option<String>, Option<String>) = match &bank_account_id {
         Some(b) if !b.is_empty() => {
             let rows = query(&format!(
-                "SELECT name, iban, bic FROM ONLY type::thing({})",
+                "SELECT name, iban, bic FROM ONLY type::record({})",
                 sq(b)
             ))
             .await
@@ -252,15 +252,15 @@ pub async fn record_supplier_payment(
         created_at: None,
     };
     let bank_id_part = match &bank_account_id {
-        Some(b) if !b.is_empty() => format!("bank_account_id = type::thing({})", sq(b)),
+        Some(b) if !b.is_empty() => format!("bank_account_id = type::record({})", sq(b)),
         _ => "bank_account_id = NONE".to_string(),
     };
     let statements = vec![
         format!(
-            "CREATE supplier_payment SET purchase_id = type::thing({}), supplier_id = {}, method = {}, amount = {}, note = {}, {}, bank_account_name = {}, bank_account_iban = {}, created_at = time::now()",
+            "CREATE supplier_payment SET purchase_id = type::record({}), supplier_id = {}, method = {}, amount = {}, note = {}, {}, bank_account_name = {}, bank_account_iban = {}, created_at = time::now()",
             sq(&payment.purchase_id),
             match &payment.supplier_id {
-                Some(s) if !s.is_empty() => format!("type::thing({})", sq(s)),
+                Some(s) if !s.is_empty() => format!("type::record({})", sq(s)),
                 _ => "NONE".to_string(),
             },
             sq(&payment.method),
@@ -271,7 +271,7 @@ pub async fn record_supplier_payment(
             sq_opt(&payment.bank_account_iban)
         ),
         format!(
-            "UPDATE type::thing({}) SET paid_total = {}",
+            "UPDATE type::record({}) SET paid_total = {}",
             sq(&purchase_id),
             sq_f64(crate::models::round2(purchase.paid_total + amount))
         ),

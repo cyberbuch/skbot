@@ -9,7 +9,7 @@ async fn super_admin(user_id: &str) -> Result<bool, ServerFnError> {
         return Ok(false);
     }
     let rows = query(&format!(
-        "SELECT is_super_admin, is_active FROM ONLY type::thing({})",
+        "SELECT is_super_admin, is_active FROM ONLY type::record({})",
         sq(user_id)
     ))
     .await
@@ -36,7 +36,7 @@ pub async fn require_member(user_id: &str, company_id: &str) -> Result<(), Serve
         return Ok(());
     }
     let rows = query(&format!(
-        "SELECT id FROM user_company_role WHERE user_id = type::thing({}) AND company_id = type::thing({}) LIMIT 1",
+        "SELECT id FROM user_company_role WHERE user_id = type::record({}) AND company_id = type::record({}) LIMIT 1",
         sq(user_id),
         sq(company_id)
     ))
@@ -61,7 +61,7 @@ pub async fn require_permission(
     require_member(user_id, company_id).await?;
 
     let rows = query(&format!(
-        "SELECT role_id FROM user_company_role WHERE user_id = type::thing({}) AND company_id = type::thing({}) LIMIT 1",
+        "SELECT role_id FROM user_company_role WHERE user_id = type::record({}) AND company_id = type::record({}) LIMIT 1",
         sq(user_id),
         sq(company_id)
     ))
@@ -79,7 +79,7 @@ pub async fn require_permission(
     }
 
     let role_rows = query(&format!(
-        "SELECT permissions FROM ONLY type::thing({})",
+        "SELECT permissions FROM ONLY type::record({})",
         sq(role_id)
     ))
     .await

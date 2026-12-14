@@ -34,7 +34,7 @@ async fn tracked_products(
     if ids.is_empty() {
         return Ok(map);
     }
-    let list: Vec<String> = ids.iter().map(|id| format!("type::thing({})", sq(id))).collect();
+    let list: Vec<String> = ids.iter().map(|id| format!("type::record({})", sq(id))).collect();
     let rows = query(&format!(
         "SELECT id, track_stock, is_service FROM product WHERE id IN [{}]",
         list.join(", ")
@@ -73,7 +73,7 @@ pub async fn update_sale(
     }
     require_permission(&user_id, &company_id, "pos.sell").await?;
 
-    let original: Sale = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&sale_id)))
+    let original: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
         .await
         .map_err(ServerFnError::new)?
         .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
@@ -115,7 +115,7 @@ pub async fn update_sale(
     }
 
     let old_lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
         sq(&sale_id)
     ))
     .await
@@ -158,11 +158,11 @@ pub async fn update_sale(
         }
         let stock_key = format!("{}_{}", shop_key, record_key(pid));
         statements.push(format!(
-            "UPSERT stock:{} SET shop_id = type::thing({}), product_id = type::thing({}), qty = (qty ?? 0) + {}",
+            "UPSERT stock:{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) + {}",
             stock_key, sq(&original.shop_id), sq(pid), sq_f64(delta)
         ));
         // Партиди: delta>0 връща в партида, delta<0 консумира от партиди.
-        let ref_expr = format!("type::thing({})", sq(&sale_id));
+        let ref_expr = format!("type::record({})", sq(&sale_id));
         if delta > 0.0 {
             let bstmts = crate::pages::stock::batch_restock_statements(
                 user_id.clone(),
@@ -192,14 +192,14 @@ pub async fn update_sale(
             let rem = round2(-delta - allocated);
             if rem > 0.0001 {
                 statements.push(format!(
-                    "CREATE stock_move SET company_id = type::thing({}), shop_id = type::thing({}), product_id = type::thing({}), qty = -{}, kind = 'sale_edit', ref_id = {}, user_id = type::thing({}), created_at = time::now()",
+                    "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = -{}, kind = 'sale_edit', ref_id = {}, user_id = type::record({}), created_at = time::now()",
                     sq(&company_id), sq(&original.shop_id), sq(pid), sq_f64(rem), ref_expr, sq(&user_id)
                 ));
             }
         }
     }
 
-    statements.push(format!("DELETE sale_line WHERE sale_id = type::thing({})", sq(&sale_id)));
+    statements.push(format!("DELETE sale_line WHERE sale_id = type::record({})", sq(&sale_id)));
     for line in &lines {
         let gross = round2(line.qty * line.unit_price);
         let line_total = crate::pricing::line_total(gross, line.discount_pct, &line.discount_mode);
@@ -207,10 +207,10 @@ pub async fn update_sale(
         let pid_part = if line.product_id.trim().is_empty() {
             "NONE".to_string()
         } else {
-            format!("type::thing({})", sq(&line.product_id))
+            format!("type::record({})", sq(&line.product_id))
         };
         statements.push(format!(
-            "CREATE sale_line SET sale_id = type::thing({}), product_id = {}, product_name = {}, qty = {}, unit_price = {}, discount_pct = {}, discount_mode = {}, vat_rate = {}, net_amount = {}, vat_amount = {}, total = {}, unit_coeff = {}, unit_name = {}",
+            "CREATE sale_line SET sale_id = type::record({}), product_id = {}, product_name = {}, qty = {}, unit_price = {}, discount_pct = {}, discount_mode = {}, vat_rate = {}, net_amount = {}, vat_amount = {}, total = {}, unit_coeff = {}, unit_name = {}",
             sq(&sale_id), pid_part, sq(&line.name), sq_f64(line.qty), sq_f64(line.unit_price),
             sq_f64(line.discount_pct), sq(&crate::pricing::normalize_mode(&line.discount_mode)),
             sq_f64(line.vat_rate), sq_f64(net), sq_f64(vat), sq_f64(line_total),
@@ -227,7 +227,7 @@ pub async fn update_sale(
         "unpaid"
     };
     statements.push(format!(
-        "UPDATE type::thing({}) SET subtotal = {}, discount_total = {}, total = {}, vat_total = {}, payment_status = {}, note = {}, due_date = {} RETURN AFTER",
+        "UPDATE type::record({}) SET subtotal = {}, discount_total = {}, total = {}, vat_total = {}, payment_status = {}, note = {}, due_date = {} RETURN AFTER",
         sq(&sale_id), sq_f64(subtotal), sq_f64(discount_total), sq_f64(total), sq_f64(vat_total),
         sq(payment_status), sq_opt(&note), sq_opt(&due_date)
     ));
@@ -256,14 +256,14 @@ pub async fn void_sale(
 
     require_permission(&user_id, &company_id, "pos.return").await?;
 
-    let original: Sale = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&sale_id)))
+    let original: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
         .await
         .map_err(ServerFnError::new)?
         .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
     ensure_editable(&original)?;
 
     let lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
         sq(&sale_id)
     ))
     .await
@@ -288,7 +288,7 @@ pub async fn void_sale(
         let base_qty = round2(line.qty * coeff);
         let stock_key = format!("{}_{}", shop_key, record_key(pid));
         statements.push(format!(
-            "UPSERT stock:{} SET shop_id = type::thing({}), product_id = type::thing({}), qty = (qty ?? 0) + {}",
+            "UPSERT stock:{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) + {}",
             stock_key, sq(&original.shop_id), sq(pid), sq_f64(base_qty)
         ));
         let bstmts = crate::pages::stock::batch_restock_statements(
@@ -298,7 +298,7 @@ pub async fn void_sale(
             pid.to_string(),
             base_qty,
             "void".to_string(),
-            format!("type::thing({})", sq(&sale_id)),
+            format!("type::record({})", sq(&sale_id)),
         )
         .await
         .map_err(ServerFnError::new)?;
@@ -306,7 +306,7 @@ pub async fn void_sale(
     }
 
     statements.push(format!(
-        "UPDATE type::thing({}) SET status = 'annulled' RETURN AFTER",
+        "UPDATE type::record({}) SET status = 'annulled' RETURN AFTER",
         sq(&sale_id)
     ));
 
@@ -346,7 +346,7 @@ pub async fn merge_sales_into_invoice(
 
     let mut sales: Vec<Sale> = Vec::new();
     for id in &ids {
-        let s: Sale = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(id)))
+        let s: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(id)))
             .await
             .map_err(ServerFnError::new)?
             .ok_or_else(|| ServerFnError::new("Продажба не е намерена."))?;
@@ -375,7 +375,7 @@ pub async fn merge_sales_into_invoice(
         }
     }
     // Фактурата изисква ЕИК на клиента.
-    let cust = query(&format!("SELECT eik FROM ONLY type::thing({})", sq(&customer_id)))
+    let cust = query(&format!("SELECT eik FROM ONLY type::record({})", sq(&customer_id)))
         .await
         .map_err(ServerFnError::new)?;
     let eik = cust.first().and_then(|v| v.get("eik")).and_then(|v| v.as_str()).unwrap_or("");
@@ -388,7 +388,7 @@ pub async fn merge_sales_into_invoice(
     for s in &sales {
         let sid = s.id.clone().unwrap_or_default();
         let ls: Vec<SaleLine> = fetch_all(&format!(
-            "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+            "SELECT * FROM sale_line WHERE sale_id = type::record({})",
             sq(&sid)
         ))
         .await
@@ -453,14 +453,14 @@ pub async fn merge_sales_into_invoice(
     };
 
     let counter_key = format!("invoice_{}", record_key(&company_id));
-    let cust_part = format!("customer_id = type::thing({})", sq(&customer_id));
+    let cust_part = format!("customer_id = type::record({})", sq(&customer_id));
     let mut statements = vec![
         format!(
             "LET $num = (UPSERT counter:{} SET seq = (seq ?? 0) + 1 RETURN AFTER)[0].seq",
             counter_key
         ),
         format!(
-            "LET $sale = (CREATE sale SET company_id = type::thing({}), shop_id = type::thing({}), register_id = NONE, shift_id = NONE, number = $num, kind = 'sale', doc_type = 'invoice', status = 'completed', {}, user_id = type::thing({}), subtotal = {}, discount_total = {}, total = {}, vat_total = {}, paid_total = 0, payment_status = 'unpaid', note = {}, due_date = {}, currency = {}, currency_rate = {}, issue_date = NONE, tax_event_date = NONE, created_at = time::now() RETURN AFTER)[0].id",
+            "LET $sale = (CREATE sale SET company_id = type::record({}), shop_id = type::record({}), register_id = NONE, shift_id = NONE, number = $num, kind = 'sale', doc_type = 'invoice', status = 'completed', {}, user_id = type::record({}), subtotal = {}, discount_total = {}, total = {}, vat_total = {}, paid_total = 0, payment_status = 'unpaid', note = {}, due_date = {}, currency = {}, currency_rate = {}, issue_date = NONE, tax_event_date = NONE, created_at = time::now() RETURN AFTER)[0].id",
             sq(&company_id), sq(&shop_id), cust_part, sq(&user_id),
             sq_f64(subtotal), sq_f64(discount_total), sq_f64(total), sq_f64(vat_total),
             sq(&note_text), sq_opt(&due_date), sq(&currency), sq_f64(rate)
@@ -468,7 +468,7 @@ pub async fn merge_sales_into_invoice(
     ];
     for a in &agg {
         let pid_part = if a.product_id.as_deref().filter(|p| !p.is_empty()).is_some() {
-            format!("type::thing({})", sq(a.product_id.as_deref().unwrap_or_default()))
+            format!("type::record({})", sq(a.product_id.as_deref().unwrap_or_default()))
         } else {
             "NONE".to_string()
         };
@@ -482,7 +482,7 @@ pub async fn merge_sales_into_invoice(
     }
     for id in &ids {
         statements.push(format!(
-            "UPDATE type::thing({}) SET merged_into_id = $sale",
+            "UPDATE type::record({}) SET merged_into_id = $sale",
             sq(id)
         ));
     }
@@ -497,7 +497,7 @@ pub async fn merge_sales_into_invoice(
         .map_err(|e| ServerFnError::new(format!("Parse error: {}", e)))?;
     let inv = format!("{:010}", sale.number);
     query(&format!(
-        "UPDATE type::thing({}) SET invoice_number = {}",
+        "UPDATE type::record({}) SET invoice_number = {}",
         sq(sale.id.as_deref().unwrap_or_default()),
         sq(&inv)
     ))

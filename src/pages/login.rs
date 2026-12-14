@@ -49,7 +49,7 @@ pub async fn resume_session(token: String) -> Result<User, ServerFnError> {
 
     let user_id = crate::server::session::require_session(&token).await?;
     let results = query(&format!(
-        "SELECT * FROM ONLY type::thing({})",
+        "SELECT * FROM ONLY type::record({})",
         sq(&user_id)
     ))
     .await

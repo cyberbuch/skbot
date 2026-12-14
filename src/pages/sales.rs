@@ -14,11 +14,11 @@ async fn fetch_sales(user_id: String, company_id: String, shop_id: Option<String
 
     require_member(&user_id, &company_id).await?;
     let shop_filter = match &shop_id {
-        Some(sid) => format!(" AND shop_id = type::thing({})", sq(sid)),
+        Some(sid) => format!(" AND shop_id = type::record({})", sq(sid)),
         None => String::new(),
     };
     fetch_all(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM sale WHERE company_id = type::thing({}){} ORDER BY created_at DESC LIMIT 100",
+        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM sale WHERE company_id = type::record({}){} ORDER BY created_at DESC LIMIT 100",
         sq(&company_id), shop_filter
     ))
     .await
@@ -39,7 +39,7 @@ async fn fetch_sale_detail(
 
     require_member(&user_id, &company_id).await?;
     let sale: Sale = fetch_one(&format!(
-        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM ONLY type::thing({})",
+        "SELECT *, user_id.name AS user_name, customer_id.name AS customer_name, customer_id.eik AS customer_eik, customer_id.vat_number AS customer_vat FROM ONLY type::record({})",
         sq(&sale_id)
     ))
     .await
@@ -47,14 +47,14 @@ async fn fetch_sale_detail(
     .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
 
     let lines = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
         sq(&sale_id)
     ))
     .await
     .map_err(ServerFnError::new)?;
 
     let payments = fetch_all(&format!(
-        "SELECT * FROM payment WHERE sale_id = type::thing({})",
+        "SELECT * FROM payment WHERE sale_id = type::record({})",
         sq(&sale_id)
     ))
     .await
@@ -75,7 +75,7 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
 
     require_permission(&user_id, &company_id, "pos.return").await?;
 
-    let original: Sale = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&sale_id)))
+    let original: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&sale_id)))
         .await
         .map_err(ServerFnError::new)?
         .ok_or_else(|| ServerFnError::new("Продажбата не е намерена."))?;
@@ -85,7 +85,7 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
     }
 
     let lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
         sq(&sale_id)
     ))
     .await
@@ -95,7 +95,7 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
     }
 
     let open_shift = fetch_one::<serde_json::Value>(&format!(
-        "SELECT id, register_id, opened_at FROM shift WHERE shop_id = type::thing({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
+        "SELECT id, register_id, opened_at FROM shift WHERE shop_id = type::record({}) AND status = 'open' ORDER BY opened_at DESC LIMIT 1",
         sq(&original.shop_id)
     ))
     .await
@@ -125,10 +125,10 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
     let mut statements = vec![
         format!("LET $num = (UPSERT counter:{} SET seq = (seq ?? 0) + 1 RETURN AFTER)[0].seq", counter_key),
         format!(
-            "LET $sale = (CREATE sale SET company_id = type::thing({}), shop_id = type::thing({}), register_id = type::thing({}), shift_id = type::thing({}), number = $num, kind = 'return', doc_type = {}, status = 'completed', customer_id = {}, user_id = type::thing({}), original_sale_id = type::thing({}), subtotal = {}, discount_total = {}, total = {}, vat_total = {}, paid_total = {}, payment_status = 'paid', note = {}, created_at = time::now() RETURN AFTER)[0].id",
+            "LET $sale = (CREATE sale SET company_id = type::record({}), shop_id = type::record({}), register_id = type::record({}), shift_id = type::record({}), number = $num, kind = 'return', doc_type = {}, status = 'completed', customer_id = {}, user_id = type::record({}), original_sale_id = type::record({}), subtotal = {}, discount_total = {}, total = {}, vat_total = {}, paid_total = {}, payment_status = 'paid', note = {}, created_at = time::now() RETURN AFTER)[0].id",
             sq(&company_id), sq(&original.shop_id), sq(&register_id), sq(&shift_id), sq(doc_type_val),
             match original.customer_id.as_deref().filter(|c| !c.is_empty()) {
-                Some(c) => format!("type::thing({})", sq(c)),
+                Some(c) => format!("type::record({})", sq(c)),
                 None => "NONE".to_string(),
             },
             sq(&user_id), sq(&sale_id),
@@ -141,7 +141,7 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
         statements.push(format!(
             "CREATE sale_line SET sale_id = $sale, product_id = {}, product_name = {}, qty = {}, unit_price = {}, discount_pct = {}, discount_mode = {}, vat_rate = {}, net_amount = {}, vat_amount = {}, total = {}",
             match line.product_id.as_deref().filter(|p| !p.is_empty()) {
-                Some(p) => format!("type::thing({})", sq(p)),
+                Some(p) => format!("type::record({})", sq(p)),
                 None => "NONE".to_string(),
             },
             sq(&line.product_name), sq_f64(-line.qty), sq_f64(line.unit_price),
@@ -151,7 +151,7 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
 
         if let Some(pid) = line.product_id.as_deref().filter(|p| !p.is_empty()) {
             let prod = query(&format!(
-                "SELECT track_stock, is_service FROM ONLY type::thing({})",
+                "SELECT track_stock, is_service FROM ONLY type::record({})",
                 sq(pid)
             ))
             .await
@@ -161,7 +161,7 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
             if tracked {
                 let stock_key = format!("{}_{}", shop_key, record_key(pid));
                 statements.push(format!(
-                    "UPSERT stock:{} SET shop_id = type::thing({}), product_id = type::thing({}), qty = (qty ?? 0) + {}",
+                    "UPSERT stock:{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) + {}",
                     stock_key, sq(&original.shop_id), sq(pid), sq_f64(line.qty)
                 ));
                 // Връщаме в партида (най-новата или нова) — включва stock_move с batch_id.
@@ -186,7 +186,7 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
         sq_f64(-original.total)
     ));
     statements.push(format!(
-        "UPDATE type::thing({}) SET status = 'returned'",
+        "UPDATE type::record({}) SET status = 'returned'",
         sq(&sale_id)
     ));
     statements.push("SELECT * FROM ONLY $sale".to_string());
@@ -201,7 +201,7 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
     if orig_is_invoice {
         let inv = format!("{:010}", sale.number);
         query(&format!(
-            "UPDATE type::thing({}) SET invoice_number = {}",
+            "UPDATE type::record({}) SET invoice_number = {}",
             sq(sale.id.as_deref().unwrap_or_default()), sq(&inv)
         ))
         .await

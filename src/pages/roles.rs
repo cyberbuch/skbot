@@ -14,7 +14,7 @@ async fn fetch_roles(user_id: String, company_id: String) -> Result<Vec<Role>, S
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM role WHERE company_id = type::thing({}) ORDER BY name ASC",
+        "SELECT * FROM role WHERE company_id = type::record({}) ORDER BY name ASC",
         sq(&company_id)
     ))
     .await
@@ -49,11 +49,11 @@ async fn save_role(
 
     let perms: Vec<String> = permissions.iter().map(|p| sq(p)).collect();
     let fields = format!(
-        "company_id = type::thing({}), name = {}, description = {}, permissions = [{}]",
+        "company_id = type::record({}), name = {}, description = {}, permissions = [{}]",
         sq(&company_id), sq(&name), sq_opt(&description), perms.join(", ")
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE role SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;
@@ -71,7 +71,7 @@ async fn delete_role(user_id: String, company_id: String, id: String) -> Result<
 
     require_permission(&user_id, &company_id, "roles.manage").await?;
     let used = query(&format!(
-        "SELECT id FROM user_company_role WHERE role_id = type::thing({}) LIMIT 1",
+        "SELECT id FROM user_company_role WHERE role_id = type::record({}) LIMIT 1",
         sq(&id)
     ))
     .await
@@ -81,7 +81,7 @@ async fn delete_role(user_id: String, company_id: String, id: String) -> Result<
             "Ролята се използва от членове на фирмата. Първо сменете ролята им.",
         ));
     }
-    query(&format!("DELETE type::thing({})", sq(&id)))
+    query(&format!("DELETE type::record({})", sq(&id)))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

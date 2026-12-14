@@ -143,7 +143,7 @@ pub async fn ai_scan_document(
 
     let key = {
         let rows = query(&format!(
-            "SELECT * FROM setting WHERE company_id = type::thing({}) AND key = 'mistral_api_key' LIMIT 1",
+            "SELECT * FROM setting WHERE company_id = type::record({}) AND key = 'mistral_api_key' LIMIT 1",
             sq(&company_id)
         ))
         .await
@@ -257,7 +257,7 @@ async fn enrich_scan(
     use crate::db_helpers::sq;
 
     let prods: Vec<Product> = fetch_all(&format!(
-        "SELECT id, name, sku, barcode FROM product WHERE company_id = type::thing({}) AND is_active = true",
+        "SELECT id, name, sku, barcode FROM product WHERE company_id = type::record({}) AND is_active = true",
         sq(company_id)
     ))
     .await
@@ -276,7 +276,7 @@ async fn enrich_scan(
             .and_then(|p| p.id.clone());
         if pid.is_none() {
             let rows = query(&format!(
-                "SELECT product_id FROM scanned_name WHERE company_id = type::thing({}) AND string::lowercase(scanned) = {} AND product_id != NONE LIMIT 1",
+                "SELECT product_id FROM scanned_name WHERE company_id = type::record({}) AND string::lowercase(scanned) = {} AND product_id != NONE LIMIT 1",
                 sq(company_id),
                 sq(line.description.trim())
             ))
@@ -299,7 +299,7 @@ async fn enrich_scan(
 
     for sc in &unmatched {
         let existing = query(&format!(
-            "SELECT id FROM scanned_name WHERE company_id = type::thing({}) AND string::lowercase(scanned) = {} LIMIT 1",
+            "SELECT id FROM scanned_name WHERE company_id = type::record({}) AND string::lowercase(scanned) = {} LIMIT 1",
             sq(company_id),
             sq(&sc.to_lowercase())
         ))
@@ -307,7 +307,7 @@ async fn enrich_scan(
         .map_err(ServerFnError::new)?;
         if existing.is_empty() {
             query(&format!(
-                "CREATE scanned_name SET company_id = type::thing({}), scanned = {}, product_id = NONE, hits = 0, created_at = time::now()",
+                "CREATE scanned_name SET company_id = type::record({}), scanned = {}, product_id = NONE, hits = 0, created_at = time::now()",
                 sq(company_id),
                 sq(sc)
             ))
@@ -318,7 +318,7 @@ async fn enrich_scan(
 
     let eik_digits: String = r.counterpart_eik.chars().filter(|c| c.is_ascii_digit()).collect();
     let sups: Vec<crate::models::Supplier> = fetch_all(&format!(
-        "SELECT * FROM supplier WHERE company_id = type::thing({})",
+        "SELECT * FROM supplier WHERE company_id = type::record({})",
         sq(company_id)
     ))
     .await
@@ -362,7 +362,7 @@ async fn enrich_scan(
             }
         }
         let created = query(&format!(
-            "CREATE supplier SET company_id = type::thing({}), name = {}, eik = {}, vat_number = {}, address = {}, is_active = true",
+            "CREATE supplier SET company_id = type::record({}), name = {}, eik = {}, vat_number = {}, address = {}, is_active = true",
             sq(company_id),
             sq(&name),
             sq(&eik_digits),
@@ -394,7 +394,7 @@ pub async fn fetch_scanned_names(
     use crate::server::guard::require_member;
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT *, product_id.name AS product_name FROM scanned_name WHERE company_id = type::thing({}) ORDER BY hits DESC, scanned ASC",
+        "SELECT *, product_id.name AS product_name FROM scanned_name WHERE company_id = type::record({}) ORDER BY hits DESC, scanned ASC",
         sq(&company_id)
     ))
     .await
@@ -415,11 +415,11 @@ pub async fn bind_scanned_name(
     use crate::server::guard::require_permission;
     require_permission(&user_id, &company_id, "catalog.manage").await?;
     let pid = match &product_id {
-        Some(p) if !p.is_empty() => format!("type::thing({})", sq(p)),
+        Some(p) if !p.is_empty() => format!("type::record({})", sq(p)),
         _ => "NONE".to_string(),
     };
     query(&format!(
-        "UPDATE type::thing({}) SET product_id = {}",
+        "UPDATE type::record({}) SET product_id = {}",
         sq(&id),
         pid
     ))

@@ -15,7 +15,7 @@ pub async fn fetch_customers(user_id: String, company_id: String) -> Result<Vec<
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT *, group_id.name AS group_name, price_list_id.name AS price_list_name, math::sum((SELECT VALUE total - paid_total FROM sale WHERE customer_id = $parent.id AND status = 'completed' AND payment_status != 'paid' AND merged_into_id = NONE)) AS balance FROM customer WHERE company_id = type::thing({}) ORDER BY name ASC",
+        "SELECT *, group_id.name AS group_name, price_list_id.name AS price_list_name, math::sum((SELECT VALUE total - paid_total FROM sale WHERE customer_id = $parent.id AND status = 'completed' AND payment_status != 'paid' AND merged_into_id = NONE)) AS balance FROM customer WHERE company_id = type::record({}) ORDER BY name ASC",
         sq(&company_id)
     ))
     .await
@@ -56,22 +56,22 @@ async fn save_customer(
     }
 
     let group_part = match &group_id {
-        Some(g) if !g.is_empty() => format!("group_id = type::thing({})", sq(g)),
+        Some(g) if !g.is_empty() => format!("group_id = type::record({})", sq(g)),
         _ => "group_id = NONE".to_string(),
     };
     let list_part = match &price_list_id {
-        Some(l) if !l.is_empty() => format!("price_list_id = type::thing({})", sq(l)),
+        Some(l) if !l.is_empty() => format!("price_list_id = type::record({})", sq(l)),
         _ => "price_list_id = NONE".to_string(),
     };
     let discount_mode = crate::pricing::normalize_mode(&discount_mode);
     let fields = format!(
-        "company_id = type::thing({}), name = {}, eik = {}, vat_number = {}, phone = {}, email = {}, address = {}, {}, {}, discount_pct = {}, discount_mode = {}, is_active = true",
+        "company_id = type::record({}), name = {}, eik = {}, vat_number = {}, phone = {}, email = {}, address = {}, {}, {}, discount_pct = {}, discount_mode = {}, is_active = true",
         sq(&company_id), sq(&name), sq_opt(&eik), sq_opt(&vat_number),
         sq_opt(&phone), sq_opt(&email), sq_opt(&address), group_part, list_part,
         crate::db_helpers::sq_f64(discount_pct), sq(&discount_mode)
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE customer SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;

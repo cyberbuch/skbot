@@ -14,7 +14,7 @@ pub async fn verify_vat(user_id: String, vat: String) -> Result<VatCheckResult, 
     use crate::db_helpers::sq;
 
     let rows = query(&format!(
-        "SELECT is_active FROM ONLY type::thing({})",
+        "SELECT is_active FROM ONLY type::record({})",
         sq(&user_id)
     ))
     .await

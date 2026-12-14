@@ -14,7 +14,7 @@ async fn fetch_expenses(user_id: String, company_id: String) -> Result<Vec<Expen
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM expense WHERE company_id = type::thing({}) ORDER BY date DESC LIMIT 200",
+        "SELECT * FROM expense WHERE company_id = type::record({}) ORDER BY date DESC LIMIT 200",
         sq(&company_id)
     ))
     .await
@@ -50,15 +50,15 @@ async fn save_expense(
     }
 
     let shop_part = match shop_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(s) => format!("shop_id = type::thing({})", sq(s)),
+        Some(s) => format!("shop_id = type::record({})", sq(s)),
         None => "shop_id = NONE".to_string(),
     };
     let fields = format!(
-        "company_id = type::thing({}), {}, category = {}, amount = {}, date = {}, note = {}, user_id = type::thing({})",
+        "company_id = type::record({}), {}, category = {}, amount = {}, date = {}, note = {}, user_id = type::record({})",
         sq(&company_id), shop_part, sq(&category), sq_f64(amount), sq(&date), sq_opt(&note), sq(&user_id)
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE expense SET {}, created_at = time::now()", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;
@@ -74,7 +74,7 @@ async fn delete_expense(user_id: String, company_id: String, id: String) -> Resu
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "expenses.manage").await?;
-    query(&format!("DELETE type::thing({})", sq(&id)))
+    query(&format!("DELETE type::record({})", sq(&id)))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

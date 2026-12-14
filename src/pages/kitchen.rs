@@ -13,7 +13,7 @@ async fn fetch_kitchen(user_id: String, company_id: String, shop_id: String) -> 
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM kitchen_order WHERE shop_id = type::thing({}) AND status != 'served' ORDER BY created_at ASC",
+        "SELECT * FROM kitchen_order WHERE shop_id = type::record({}) AND status != 'served' ORDER BY created_at ASC",
         sq(&shop_id)
     ))
     .await
@@ -32,7 +32,7 @@ async fn set_kot_status(user_id: String, company_id: String, id: String, status:
     if !["new", "preparing", "ready", "served"].contains(&status.as_str()) {
         return Err(ServerFnError::new("Невалиден статус."));
     }
-    query(&format!("UPDATE type::thing({}) SET status = {}", sq(&id), sq(&status)))
+    query(&format!("UPDATE type::record({}) SET status = {}", sq(&id), sq(&status)))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

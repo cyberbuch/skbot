@@ -139,7 +139,7 @@ async fn fetch_companies_minimal(user_id: String) -> Result<Vec<(String, String)
     use crate::db_helpers::sq;
 
     let user_rows = query(&format!(
-        "SELECT is_super_admin FROM ONLY type::thing({})",
+        "SELECT is_super_admin FROM ONLY type::record({})",
         sq(&user_id)
     ))
     .await
@@ -154,7 +154,7 @@ async fn fetch_companies_minimal(user_id: String) -> Result<Vec<(String, String)
         "SELECT id, name FROM company WHERE is_active = true ORDER BY name ASC".to_string()
     } else {
         format!(
-            "SELECT id, name FROM company WHERE is_active = true AND id IN (SELECT VALUE company_id FROM user_company_role WHERE user_id = type::thing({})) ORDER BY name ASC",
+            "SELECT id, name FROM company WHERE is_active = true AND id IN (SELECT VALUE company_id FROM user_company_role WHERE user_id = type::record({})) ORDER BY name ASC",
             sq(&user_id)
         )
     };
@@ -252,7 +252,7 @@ async fn fetch_shops_minimal(user_id: String, company_id: String) -> Result<Vec<
     }
     require_member(&user_id, &company_id).await?;
     let results = query(&format!(
-        "SELECT id, name, group_id.name AS group_name FROM shop WHERE company_id = type::thing({}) AND is_active = true ORDER BY group_name ASC, name ASC",
+        "SELECT id, name, group_id.name AS group_name FROM shop WHERE company_id = type::record({}) AND is_active = true ORDER BY group_name ASC, name ASC",
         sq(&company_id)
     ))
     .await
@@ -621,7 +621,12 @@ fn main() {
             )
             .init();
 
-        let runtime = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
+        // The SurrealDB SDK binds its engine worker to the runtime that performs
+        // the first connect. This runtime must live as long as the process, or all
+        // later queries fail with "sending into a closed channel".
+        let runtime = Box::leak(Box::new(
+            tokio::runtime::Runtime::new().expect("Failed to create tokio runtime"),
+        ));
         if let Err(e) = runtime.block_on(db::init()) {
             eprintln!("CRITICAL: Database initialization failed: {}", e);
             std::process::exit(1);

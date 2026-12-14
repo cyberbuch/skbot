@@ -2,7 +2,7 @@
 
 Multi-tenant POS for the Bulgarian market (EUR, VAT 20/9/0), covering both
 **retail** and **restaurant** workflows. Architecture mirrors `su-doxius`:
-**Dioxus 0.7 fullstack (Rust) + SurrealDB** over HTTP, server functions,
+**Dioxus 0.7 fullstack (Rust) + SurrealDB** via the official Rust SDK (`surrealdb` 4.1), server functions,
 page-per-module structure. Functional reference: Posnic (`secret/POS`,
 AGPL — used as a feature reference only, no code copied).
 
@@ -12,7 +12,7 @@ AGPL — used as a feature reference only, no code copied).
 |-------|-----------|
 | Frontend | Dioxus 0.7 (fullstack, router) |
 | Backend | Dioxus server functions |
-| Database | SurrealDB 2.x (HTTP `/sql`, port 8000) |
+| Database | SurrealDB 4.x (Rust SDK `surrealdb` 4.1, port 8000) |
 | Auth | bcrypt password hashes, global users + per-company memberships |
 | Serialization | serde / serde_json |
 | Money | f64, rounded to 2 decimals; prices VAT-inclusive (retail convention) |

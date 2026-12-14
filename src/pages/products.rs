@@ -86,7 +86,7 @@ pub async fn fetch_products(user_id: String, company_id: String) -> Result<Vec<P
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT *, category_id.name AS category_name, unit_id.short_name AS unit_name, second_unit_id.name AS second_unit_name FROM product WHERE company_id = type::thing({}) ORDER BY name ASC",
+        "SELECT *, category_id.name AS category_name, unit_id.short_name AS unit_name, second_unit_id.name AS second_unit_name FROM product WHERE company_id = type::record({}) ORDER BY name ASC",
         sq(&company_id)
     ))
     .await
@@ -137,11 +137,11 @@ async fn save_product(
 
     if let Some(bc) = barcode.as_deref().filter(|b| !b.trim().is_empty()) {
         let exclude = match &id {
-            Some(id) => format!(" AND id != type::thing({})", sq(id)),
+            Some(id) => format!(" AND id != type::record({})", sq(id)),
             None => String::new(),
         };
         let dup = query(&format!(
-            "SELECT id FROM product WHERE company_id = type::thing({}) AND barcode = {}{} LIMIT 1",
+            "SELECT id FROM product WHERE company_id = type::record({}) AND barcode = {}{} LIMIT 1",
             sq(&company_id), sq(bc), exclude
         ))
         .await
@@ -152,26 +152,26 @@ async fn save_product(
     }
 
     let cat_part = match &category_id {
-        Some(c) if !c.is_empty() => format!("category_id = type::thing({})", sq(c)),
+        Some(c) if !c.is_empty() => format!("category_id = type::record({})", sq(c)),
         _ => "category_id = NONE".to_string(),
     };
     let unit_part = match &unit_id {
-        Some(u) if !u.is_empty() => format!("unit_id = type::thing({})", sq(u)),
+        Some(u) if !u.is_empty() => format!("unit_id = type::record({})", sq(u)),
         _ => "unit_id = NONE".to_string(),
     };
     let second_unit_part = match &second_unit_id {
-        Some(u) if !u.is_empty() => format!("second_unit_id = type::thing({})", sq(u)),
+        Some(u) if !u.is_empty() => format!("second_unit_id = type::record({})", sq(u)),
         _ => "second_unit_id = NONE".to_string(),
     };
     let coeff = if unit_coeff.is_finite() && unit_coeff > 0.0 { unit_coeff } else { 1.0 };
 
     let fields = format!(
-        "company_id = type::thing({}), name = {}, sku = {}, barcode = {}, {}, {}, {}, unit_coeff = {}, vat_rate = {}, price = {}, purchase_price = {}, min_qty = {}, nominal_qty = {}, track_stock = {}, is_service = {}, image = {}, is_active = true",
+        "company_id = type::record({}), name = {}, sku = {}, barcode = {}, {}, {}, {}, unit_coeff = {}, vat_rate = {}, price = {}, purchase_price = {}, min_qty = {}, nominal_qty = {}, track_stock = {}, is_service = {}, image = {}, is_active = true",
         sq(&company_id), sq(&name), sq_opt(&sku), sq_opt(&barcode), cat_part, unit_part, second_unit_part,
         sq_f64(coeff), sq_f64(vat_rate), sq_f64(price), sq_f64(purchase_price), sq_f64(min_qty), sq_f64(nominal_qty), track_stock, is_service, sq_opt(&image)
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE product SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;
@@ -187,7 +187,7 @@ async fn toggle_product_active(user_id: String, company_id: String, id: String, 
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
-    query(&format!("UPDATE type::thing({}) SET is_active = {}", sq(&id), active))
+    query(&format!("UPDATE type::record({}) SET is_active = {}", sq(&id), active))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

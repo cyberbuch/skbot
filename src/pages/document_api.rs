@@ -23,11 +23,11 @@ pub async fn fetch_documents(
     }
     if let Some(c) = &customer_id {
         if !c.is_empty() {
-            cond.push_str(&format!(" AND customer_id = type::thing({})", sq(c)));
+            cond.push_str(&format!(" AND customer_id = type::record({})", sq(c)));
         }
     }
     fetch_all(&format!(
-        "SELECT *, customer_id.name AS customer_name FROM sale WHERE company_id = type::thing({}){} ORDER BY created_at DESC LIMIT 200",
+        "SELECT *, customer_id.name AS customer_name FROM sale WHERE company_id = type::record({}){} ORDER BY created_at DESC LIMIT 200",
         sq(&company_id),
         cond
     ))
@@ -127,7 +127,7 @@ pub async fn create_document(
         Some(c) if !c.is_empty() => {
             let c = c.clone();
             if doc_type == "invoice" {
-                let rows = query(&format!("SELECT eik FROM ONLY type::thing({})", sq(&c)))
+                let rows = query(&format!("SELECT eik FROM ONLY type::record({})", sq(&c)))
                     .await
                     .map_err(ServerFnError::new)?;
                 let eik = rows
@@ -141,7 +141,7 @@ pub async fn create_document(
                     ));
                 }
             }
-            format!("customer_id = type::thing({})", sq(&c))
+            format!("customer_id = type::record({})", sq(&c))
         }
         _ => {
             if matches!(doc_type.as_str(), "invoice" | "credit_note" | "debit_note") {
@@ -182,7 +182,7 @@ pub async fn create_document(
     let bank_info: (Option<String>, Option<String>, Option<String>) = match &bank_account_id {
         Some(b) if !b.is_empty() => {
             let rows = query(&format!(
-                "SELECT name, iban, bic FROM ONLY type::thing({})",
+                "SELECT name, iban, bic FROM ONLY type::record({})",
                 sq(b)
             ))
             .await
@@ -203,7 +203,7 @@ pub async fn create_document(
             counter_key
         ),
         format!(
-            "LET $sale = (CREATE sale SET company_id = type::thing({}), shop_id = type::thing({}), register_id = NONE, shift_id = NONE, number = $num, kind = {}, doc_type = {}, status = {}, {}, user_id = type::thing({}), subtotal = {}, discount_total = {}, total = {}, vat_total = {}, paid_total = {}, payment_status = {}, note = {}, due_date = {}, currency = {}, currency_rate = {}, issue_date = {}, tax_event_date = {}, created_at = {} RETURN AFTER)[0].id",
+            "LET $sale = (CREATE sale SET company_id = type::record({}), shop_id = type::record({}), register_id = NONE, shift_id = NONE, number = $num, kind = {}, doc_type = {}, status = {}, {}, user_id = type::record({}), subtotal = {}, discount_total = {}, total = {}, vat_total = {}, paid_total = {}, payment_status = {}, note = {}, due_date = {}, currency = {}, currency_rate = {}, issue_date = {}, tax_event_date = {}, created_at = {} RETURN AFTER)[0].id",
             sq(&company_id), sq(&shop_id), sq(&kind), sq(&doc_type), sq(status), cust_part, sq(&user_id),
             sq_f64(sign * subtotal), sq_f64(sign * discount_total), sq_f64(sign * total),
             sq_f64(sign * vat_total), sq_f64(paid_total), sq(&payment_status), sq_opt(&note),
@@ -220,7 +220,7 @@ pub async fn create_document(
         let pid_part = if l.product_id.trim().is_empty() {
             "NONE".to_string()
         } else {
-            format!("type::thing({})", sq(&l.product_id))
+            format!("type::record({})", sq(&l.product_id))
         };
         statements.push(format!(
             "CREATE sale_line SET sale_id = $sale, product_id = {}, product_name = {}, qty = {}, unit_price = {}, discount_pct = {}, discount_mode = {}, vat_rate = {}, net_amount = {}, vat_amount = {}, total = {}, unit_coeff = {}, unit_name = {}",
@@ -232,13 +232,13 @@ pub async fn create_document(
         if !is_planning && !l.product_id.trim().is_empty() {
             let base_qty = round2(l.qty * coeff);
             statements.push(format!(
-                "UPSERT stock:{}_{} SET shop_id = type::thing({}), product_id = type::thing({}), qty = (qty ?? 0) {} {}",
+                "UPSERT stock:{}_{} SET shop_id = type::record({}), product_id = type::record({}), qty = (qty ?? 0) {} {}",
                 shop_key, record_key(&l.product_id), sq(&shop_id), sq(&l.product_id),
                 if is_return { "+" } else { "-" },
                 sq_f64(base_qty)
             ));
             statements.push(format!(
-                "CREATE stock_move SET company_id = type::thing({}), shop_id = type::thing({}), product_id = type::thing({}), qty = {}, kind = 'sale', ref_id = $sale, user_id = type::thing({}), created_at = time::now()",
+                "CREATE stock_move SET company_id = type::record({}), shop_id = type::record({}), product_id = type::record({}), qty = {}, kind = 'sale', ref_id = $sale, user_id = type::record({}), created_at = time::now()",
                 sq(&company_id), sq(&shop_id), sq(&l.product_id), sq_f64(sign * base_qty), sq(&user_id)
             ));
         }
@@ -247,7 +247,7 @@ pub async fn create_document(
     if !is_planning {
         if let Some(method) = &payment_method {
             let bank_id_part = match &bank_account_id {
-                Some(b) if !b.is_empty() => format!("bank_account_id = type::thing({})", sq(b)),
+                Some(b) if !b.is_empty() => format!("bank_account_id = type::record({})", sq(b)),
                 _ => "bank_account_id = NONE".to_string(),
             };
             statements.push(format!(
@@ -271,7 +271,7 @@ pub async fn create_document(
     if doc_type != "receipt" && !is_planning {
         let num = format!("{:010}", sale.number);
         query(&format!(
-            "UPDATE type::thing({}) SET invoice_number = {}",
+            "UPDATE type::record({}) SET invoice_number = {}",
             sq(sale.id.as_deref().unwrap_or_default()),
             sq(&num)
         ))
@@ -302,7 +302,7 @@ pub async fn transform_document(
     if !matches!(target.as_str(), "invoice" | "receipt") {
         return Err(ServerFnError::new("Целта на трансформацията е продажба или фактура."));
     }
-    let doc: Sale = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&doc_id)))
+    let doc: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&doc_id)))
         .await
         .map_err(ServerFnError::new)?
         .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
@@ -316,7 +316,7 @@ pub async fn transform_document(
         return Err(ServerFnError::new("Документът вече е конвертиран."));
     }
     let lines: Vec<SaleLine> = fetch_all(&format!(
-        "SELECT * FROM sale_line WHERE sale_id = type::thing({})",
+        "SELECT * FROM sale_line WHERE sale_id = type::record({})",
         sq(&doc_id)
     ))
     .await
@@ -373,7 +373,7 @@ pub async fn transform_document(
 
     let new_id = new_sale.id.clone().unwrap_or_default();
     query(&format!(
-        "UPDATE type::thing({}) SET status = 'converted'; UPDATE type::thing({}) SET source_doc_id = type::thing({})",
+        "UPDATE type::record({}) SET status = 'converted'; UPDATE type::record({}) SET source_doc_id = type::record({})",
         sq(&doc_id),
         sq(&new_id),
         sq(&doc_id)
@@ -397,7 +397,7 @@ pub async fn delete_document(
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "pos.sell").await?;
-    let doc: Sale = fetch_one(&format!("SELECT * FROM ONLY type::thing({})", sq(&doc_id)))
+    let doc: Sale = fetch_one(&format!("SELECT * FROM ONLY type::record({})", sq(&doc_id)))
         .await
         .map_err(ServerFnError::new)?
         .ok_or_else(|| ServerFnError::new("Документът не е намерен."))?;
@@ -408,7 +408,7 @@ pub async fn delete_document(
         return Err(ServerFnError::new("Само чернова на планиращ документ може да се изтрие."));
     }
     query(&format!(
-        "DELETE sale_line WHERE sale_id = type::thing({}); DELETE type::thing({})",
+        "DELETE sale_line WHERE sale_id = type::record({}); DELETE type::record({})",
         sq(&doc_id),
         sq(&doc_id)
     ))

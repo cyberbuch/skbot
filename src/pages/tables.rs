@@ -14,7 +14,7 @@ pub async fn fetch_tables(user_id: String, company_id: String, shop_id: String) 
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT *, (SELECT VALUE id FROM sale WHERE table_id = $parent.id AND status = 'open' LIMIT 1)[0] AS open_sale_id, (SELECT VALUE total FROM sale WHERE table_id = $parent.id AND status = 'open' LIMIT 1)[0] AS open_total FROM restaurant_table WHERE shop_id = type::thing({}) AND is_active = true ORDER BY zone ASC, name ASC",
+        "SELECT *, (SELECT VALUE id FROM sale WHERE table_id = $parent.id AND status = 'open' LIMIT 1)[0] AS open_sale_id, (SELECT VALUE total FROM sale WHERE table_id = $parent.id AND status = 'open' LIMIT 1)[0] AS open_total FROM restaurant_table WHERE shop_id = type::record({}) AND is_active = true ORDER BY zone ASC, name ASC",
         sq(&shop_id)
     ))
     .await
@@ -42,11 +42,11 @@ async fn save_table(
         return Err(ServerFnError::new("Името на масата е задължително."));
     }
     let fields = format!(
-        "company_id = type::thing({}), shop_id = type::thing({}), name = {}, zone = {}, seats = {}, is_active = true",
+        "company_id = type::record({}), shop_id = type::record({}), name = {}, zone = {}, seats = {}, is_active = true",
         sq(&company_id), sq(&shop_id), sq(&name), sq_opt(&zone), seats.max(0)
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE restaurant_table SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;
@@ -63,7 +63,7 @@ async fn delete_table(user_id: String, company_id: String, id: String) -> Result
 
     require_permission(&user_id, &company_id, "restaurant.manage").await?;
     let open = query(&format!(
-        "SELECT id FROM sale WHERE table_id = type::thing({}) AND status = 'open' LIMIT 1",
+        "SELECT id FROM sale WHERE table_id = type::record({}) AND status = 'open' LIMIT 1",
         sq(&id)
     ))
     .await
@@ -71,7 +71,7 @@ async fn delete_table(user_id: String, company_id: String, id: String) -> Result
     if !open.is_empty() {
         return Err(ServerFnError::new("Масата има отворена поръчка. Първо я приключете."));
     }
-    query(&format!("UPDATE type::thing({}) SET is_active = false", sq(&id)))
+    query(&format!("UPDATE type::record({}) SET is_active = false", sq(&id)))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

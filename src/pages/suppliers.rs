@@ -14,7 +14,7 @@ pub async fn fetch_suppliers(user_id: String, company_id: String) -> Result<Vec<
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM supplier WHERE company_id = type::thing({}) ORDER BY name ASC",
+        "SELECT * FROM supplier WHERE company_id = type::record({}) ORDER BY name ASC",
         sq(&company_id)
     ))
     .await
@@ -51,12 +51,12 @@ async fn save_supplier(
     }
 
     let fields = format!(
-        "company_id = type::thing({}), name = {}, eik = {}, vat_number = {}, phone = {}, email = {}, address = {}, is_active = true",
+        "company_id = type::record({}), name = {}, eik = {}, vat_number = {}, phone = {}, email = {}, address = {}, is_active = true",
         sq(&company_id), sq(&name), sq_opt(&eik), sq_opt(&vat_number),
         sq_opt(&phone), sq_opt(&email), sq_opt(&address)
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE supplier SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;

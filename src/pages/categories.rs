@@ -14,7 +14,7 @@ pub async fn fetch_categories(user_id: String, company_id: String) -> Result<Vec
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM category WHERE company_id = type::thing({}) ORDER BY sort_order ASC, name ASC",
+        "SELECT * FROM category WHERE company_id = type::record({}) ORDER BY sort_order ASC, name ASC",
         sq(&company_id)
     ))
     .await
@@ -40,11 +40,11 @@ async fn save_category(
         return Err(ServerFnError::new("Името е задължително."));
     }
     let fields = format!(
-        "company_id = type::thing({}), name = {}, sort_order = {}",
+        "company_id = type::record({}), name = {}, sort_order = {}",
         sq(&company_id), sq(&name), sort_order
     );
     let sql = match id {
-        Some(id) => format!("UPDATE type::thing({}) SET {}", sq(&id), fields),
+        Some(id) => format!("UPDATE type::record({}) SET {}", sq(&id), fields),
         None => format!("CREATE category SET {}", fields),
     };
     query(&sql).await.map_err(ServerFnError::new)?;
@@ -61,7 +61,7 @@ async fn delete_category(user_id: String, company_id: String, id: String) -> Res
 
     require_permission(&user_id, &company_id, "catalog.manage").await?;
     let used = query(&format!(
-        "SELECT id FROM product WHERE category_id = type::thing({}) LIMIT 1",
+        "SELECT id FROM product WHERE category_id = type::record({}) LIMIT 1",
         sq(&id)
     ))
     .await
@@ -69,7 +69,7 @@ async fn delete_category(user_id: String, company_id: String, id: String) -> Res
     if !used.is_empty() {
         return Err(ServerFnError::new("Категорията се използва от продукти."));
     }
-    query(&format!("DELETE type::thing({})", sq(&id)))
+    query(&format!("DELETE type::record({})", sq(&id)))
         .await
         .map_err(ServerFnError::new)?;
     Ok(())

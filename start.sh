@@ -11,7 +11,14 @@ if ! command -v surreal &> /dev/null; then
     exit 1
 fi
 
-surreal start --log info --user root --pass root --bind 127.0.0.1:8000 file:skbot_data.db &
+# The Rust SDK (surrealdb 4.x) needs a SurrealDB server 3.0+.
+SURREAL_MAJOR="$(surreal version 2>/dev/null | grep -oE '[0-9]+' | head -1)"
+if [ -n "$SURREAL_MAJOR" ] && [ "$SURREAL_MAJOR" -lt 3 ]; then
+    echo "Error: SurrealDB 3.0+ required (found: $(surreal version)). Run: surreal upgrade"
+    exit 1
+fi
+
+surreal start --log info --user root --pass root --bind 127.0.0.1:8000 surrealkv://skbot_data.db &
 
 echo "Waiting for SurrealDB to initialize..."
 for i in {1..30}; do

@@ -15,7 +15,7 @@ async fn fetch_shifts(user_id: String, company_id: String, shop_id: String) -> R
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT *, register_id.name AS register_name, opened_by.name AS opened_by_name FROM shift WHERE shop_id = type::thing({}) ORDER BY opened_at DESC LIMIT 50",
+        "SELECT *, register_id.name AS register_name, opened_by.name AS opened_by_name FROM shift WHERE shop_id = type::record({}) ORDER BY opened_at DESC LIMIT 50",
         sq(&shop_id)
     ))
     .await
@@ -42,7 +42,7 @@ pub async fn open_shift(
     }
 
     let reg = query(&format!(
-        "SELECT id FROM register WHERE id = type::thing({}) AND shop_id = type::thing({}) AND is_active = true",
+        "SELECT id FROM register WHERE id = type::record({}) AND shop_id = type::record({}) AND is_active = true",
         sq(&register_id), sq(&shop_id)
     ))
     .await
@@ -52,7 +52,7 @@ pub async fn open_shift(
     }
 
     let open = query(&format!(
-        "SELECT id FROM shift WHERE register_id = type::thing({}) AND status = 'open' LIMIT 1",
+        "SELECT id FROM shift WHERE register_id = type::record({}) AND status = 'open' LIMIT 1",
         sq(&register_id)
     ))
     .await
@@ -62,7 +62,7 @@ pub async fn open_shift(
     }
 
     let shift: Shift = fetch_one(&format!(
-        "CREATE shift SET company_id = type::thing({}), shop_id = type::thing({}), register_id = type::thing({}), opened_by = type::thing({}), opened_at = time::now(), opening_cash = {}, status = 'open' RETURN AFTER",
+        "CREATE shift SET company_id = type::record({}), shop_id = type::record({}), register_id = type::record({}), opened_by = type::record({}), opened_at = time::now(), opening_cash = {}, status = 'open' RETURN AFTER",
         sq(&company_id), sq(&shop_id), sq(&register_id), sq(&user_id), sq_f64(opening_cash)
     ))
     .await
@@ -82,7 +82,7 @@ pub async fn shift_report(user_id: String, company_id: String, shift_id: String)
     require_member(&user_id, &company_id).await?;
 
     let shift_rows = query(&format!(
-        "SELECT opening_cash FROM ONLY type::thing({})",
+        "SELECT opening_cash FROM ONLY type::record({})",
         sq(&shift_id)
     ))
     .await
@@ -99,7 +99,7 @@ pub async fn shift_report(user_id: String, company_id: String, shift_id: String)
     };
 
     let rows = query(&format!(
-        "SELECT kind, count() AS cnt, math::sum(total) AS total, math::sum(vat_total) AS vat FROM sale WHERE shift_id = type::thing({}) AND status = 'completed' GROUP BY kind",
+        "SELECT kind, count() AS cnt, math::sum(total) AS total, math::sum(vat_total) AS vat FROM sale WHERE shift_id = type::record({}) AND status = 'completed' GROUP BY kind",
         sq(&shift_id)
     ))
     .await
@@ -120,7 +120,7 @@ pub async fn shift_report(user_id: String, company_id: String, shift_id: String)
     }
 
     let rows = query(&format!(
-        "SELECT method, math::sum(amount) AS total FROM payment WHERE sale_id IN (SELECT VALUE id FROM sale WHERE shift_id = type::thing({}) AND status = 'completed') GROUP BY method",
+        "SELECT method, math::sum(amount) AS total FROM payment WHERE sale_id IN (SELECT VALUE id FROM sale WHERE shift_id = type::record({}) AND status = 'completed') GROUP BY method",
         sq(&shift_id)
     ))
     .await
@@ -136,7 +136,7 @@ pub async fn shift_report(user_id: String, company_id: String, shift_id: String)
     }
 
     let rows = query(&format!(
-        "SELECT kind, math::sum(amount) AS total FROM cash_move WHERE shift_id = type::thing({}) GROUP BY kind",
+        "SELECT kind, math::sum(amount) AS total FROM cash_move WHERE shift_id = type::record({}) GROUP BY kind",
         sq(&shift_id)
     ))
     .await
@@ -177,7 +177,7 @@ async fn close_shift(
     }
 
     let rows = query(&format!(
-        "SELECT status FROM ONLY type::thing({})",
+        "SELECT status FROM ONLY type::record({})",
         sq(&shift_id)
     ))
     .await
@@ -194,7 +194,7 @@ async fn close_shift(
     let report = shift_report(__sess_token.clone(), company_id.clone(), shift_id.clone()).await?;
 
     query(&format!(
-        "UPDATE type::thing({}) SET status = 'closed', closed_at = time::now(), closing_cash = {}, expected_cash = {}, note = {}",
+        "UPDATE type::record({}) SET status = 'closed', closed_at = time::now(), closing_cash = {}, expected_cash = {}, note = {}",
         sq(&shift_id), sq_f64(counted_cash), sq_f64(report.expected_cash), sq_opt(&note)
     ))
     .await
@@ -229,7 +229,7 @@ async fn add_cash_move(
         return Err(ServerFnError::new("Основанието е задължително."));
     }
 
-    let rows = query(&format!("SELECT status FROM ONLY type::thing({})", sq(&shift_id)))
+    let rows = query(&format!("SELECT status FROM ONLY type::record({})", sq(&shift_id)))
         .await
         .map_err(ServerFnError::new)?;
     if rows.first().and_then(|v| v.get("status")).and_then(|v| v.as_str()) != Some("open") {
@@ -257,7 +257,7 @@ async fn add_cash_move(
     }
 
     query(&format!(
-        "CREATE cash_move SET shift_id = type::thing({}), kind = {}, amount = {}, reason = {}, user_id = type::thing({}), created_at = time::now()",
+        "CREATE cash_move SET shift_id = type::record({}), kind = {}, amount = {}, reason = {}, user_id = type::record({}), created_at = time::now()",
         sq(&shift_id), sq(&kind), sq_f64(amount), sq(&reason), sq(&user_id)
     ))
     .await

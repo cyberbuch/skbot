@@ -14,7 +14,7 @@ async fn fetch_settings(user_id: String, company_id: String) -> Result<Vec<Setti
 
     require_member(&user_id, &company_id).await?;
     fetch_all(&format!(
-        "SELECT * FROM setting WHERE company_id = type::thing({})",
+        "SELECT * FROM setting WHERE company_id = type::record({})",
         sq(&company_id)
     ))
     .await
@@ -37,7 +37,7 @@ async fn save_setting(user_id: String, company_id: String, key: String, value: S
         return Err(ServerFnError::new("Непозволен ключ за настройка."));
     }
     query(&format!(
-        "UPSERT setting:{} SET company_id = type::thing({}), key = {}, value = {}",
+        "UPSERT setting:{} SET company_id = type::record({}), key = {}, value = {}",
         format!("{}_{}", record_key(&company_id), key),
         sq(&company_id), sq(&key), sq(&value)
     ))
