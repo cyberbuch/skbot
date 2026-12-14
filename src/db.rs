@@ -124,7 +124,21 @@ pub async fn query_multi(sql: &str) -> Result<Vec<Vec<Value>>> {
     Err(AppError::Database("Max retries exceeded".to_string()))
 }
 
+/// The SDK's HTTP engine has no request timeout of its own; the old reqwest
+/// client cut off at 30s, so keep the same ceiling here.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+
 async fn execute(sql: &str) -> std::result::Result<Vec<Vec<Value>>, QueryFailure> {
+    match tokio::time::timeout(QUERY_TIMEOUT, execute_inner(sql)).await {
+        Ok(r) => r,
+        Err(_) => Err(QueryFailure::fatal(format!(
+            "Query timed out after {}s",
+            QUERY_TIMEOUT.as_secs()
+        ))),
+    }
+}
+
+async fn execute_inner(sql: &str) -> std::result::Result<Vec<Vec<Value>>, QueryFailure> {
     let db = client().await?;
     let mut response = db.query(sql).await.map_err(QueryFailure::from_query_error)?;
 

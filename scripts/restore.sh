@@ -23,6 +23,10 @@ if ! grep -qm1 'OPTION IMPORT' "$F"; then
     trap 'rm -f "$TMP"' EXIT
 fi
 
+# SurrealDB 4.x /import requires the target namespace/database to exist beforehand.
+curl -fsS -u "$U:$P" -H "Accept: application/json" -X POST "$URL/sql" \
+  --data-binary "DEFINE NAMESPACE IF NOT EXISTS $NS; USE NS $NS; DEFINE DATABASE IF NOT EXISTS $DB;" > /dev/null
+
 echo "Importing $F into ns=$NS db=$DB ..."
 curl -fsS -u "$U:$P" \
   -H "surreal-ns: $NS" -H "surreal-db: $DB" \

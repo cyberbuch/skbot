@@ -16,6 +16,13 @@ DRILL_DB="skpos"
 DUMP=$(ls -1t backups/skpos-*.surql | head -1)
 echo "Using dump: $DUMP"
 
+echo "--- preparing scratch namespace $DRILL_NS/$DRILL_DB"
+# SurrealDB 4.x /import needs the namespace/database to exist; drop any leftover first.
+curl -fsS -u "$U:$P" -H "Accept: application/json" -X POST "$URL/sql" \
+  --data-binary "REMOVE NAMESPACE IF EXISTS $DRILL_NS;" > /dev/null
+curl -fsS -u "$U:$P" -H "Accept: application/json" -X POST "$URL/sql" \
+  --data-binary "DEFINE NAMESPACE IF NOT EXISTS $DRILL_NS; USE NS $DRILL_NS; DEFINE DATABASE IF NOT EXISTS $DRILL_DB;" > /dev/null
+
 echo "--- importing into $DRILL_NS/$DRILL_DB"
 curl -fsS -u "$U:$P" -H "surreal-ns: $DRILL_NS" -H "surreal-db: $DRILL_DB" \
   -H "Content-Type: application/json" -H "Accept: application/json" -X POST "$URL/import" --data-binary "@$DUMP" > /dev/null
@@ -43,7 +50,8 @@ for T in user company sale purchase product customer supplier stock audit sessio
 done
 
 echo "--- dropping scratch namespace $DRILL_NS"
-sql "$NS" "$DB" "REMOVE NAMESPACE IF EXISTS $DRILL_NS" > /dev/null || true
+curl -fsS -u "$U:$P" -H "Accept: application/json" -X POST "$URL/sql" \
+  --data-binary "REMOVE NAMESPACE IF EXISTS $DRILL_NS;" > /dev/null || true
 
 if [ "$FAIL" = "0" ]; then
   echo "RESTORE DRILL PASSED"
