@@ -889,7 +889,7 @@ pub async fn transfer_stock(
         }
     }
     let rows = query(
-        "SELECT VALUE qty FROM stock WHERE shop_id = type::record($shop_id) AND product_id = type::record($product_id) LIMIT 1",
+        "SELECT VALUE qty FROM stock WHERE shop_id = type::record($from_shop) AND product_id = type::record($product_id) LIMIT 1",
         params!(from_shop, product_id),
     )
     .await
@@ -901,7 +901,7 @@ pub async fn transfer_stock(
 
     // План за консумация от партидите на източника (fifo) + средна доставна цена.
     let brows = query(
-        "SELECT id, qty, expiry_date, purchase_price, created_at FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND product_id = type::record($product_id) AND qty > 0 ORDER BY created_at ASC",
+        "SELECT id, qty, expiry_date, purchase_price, created_at FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($from_shop) AND product_id = type::record($product_id) AND qty > 0 ORDER BY created_at ASC",
         params!(company_id, from_shop, product_id),
     )
     .await
