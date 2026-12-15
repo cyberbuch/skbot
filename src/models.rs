@@ -1174,6 +1174,150 @@ pub struct PurchaseLine {
     pub unit_coeff: f64,
 }
 
+/// Договор: абонамент с периодично фактуриране или проект с график.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Contract {
+    pub id: Option<String>,
+    pub company_id: String,
+    /// "subscription" | "project"
+    pub kind: String,
+    pub number: String,
+    pub customer_id: String,
+    pub customer_name: Option<String>,
+    pub subject: String,
+    /// Брутна сума (с ДДС) във валутата на договора; при абонамент — месечна.
+    pub amount: f64,
+    pub vat_rate: f64,
+    pub vat_exemption_code: Option<String>,
+    pub currency: String,
+    pub shop_id: String,
+    pub shop_name: Option<String>,
+    pub start_date: String,
+    pub end_date: Option<String>,
+    pub billing_day: i64,
+    /// "active" | "paused" | "completed" | "terminated"
+    pub status: String,
+    pub paused_since: Option<String>,
+    pub notes: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: Option<String>,
+    pub invoiced: f64,
+    pub paid: f64,
+    pub remaining: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ContractScheduleItem {
+    pub id: Option<String>,
+    pub company_id: String,
+    pub contract_id: String,
+    /// "advance" | "final"
+    pub kind: String,
+    pub description: String,
+    pub due_date: Option<String>,
+    pub amount: f64,
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ContractInvoiceRef {
+    pub id: String,
+    pub number: i64,
+    pub invoice_number: Option<String>,
+    pub status: String,
+    pub payment_status: String,
+    pub is_paid: bool,
+    pub total_amount: f64,
+    pub issue_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ContractScheduleRow {
+    pub id: String,
+    pub kind: String,
+    pub description: String,
+    pub due_date: Option<String>,
+    pub amount: f64,
+    pub position: i64,
+    /// "pending" | "invoiced" | "deleted"
+    pub state: String,
+    pub invoice: Option<ContractInvoiceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ContractMonthRow {
+    pub month: String,
+    pub billing_date: String,
+    /// "pending" | "skipped" | "generated" | "deleted"
+    pub state: String,
+    pub invoice: Option<ContractInvoiceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ContractAnnex {
+    pub id: Option<String>,
+    pub company_id: String,
+    pub contract_id: String,
+    pub number: String,
+    pub date: String,
+    pub delta_amount: f64,
+    pub new_total: f64,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ContractDetail {
+    #[serde(flatten)]
+    pub contract: Contract,
+    pub schedule: Vec<ContractScheduleRow>,
+    pub annexes: Vec<ContractAnnex>,
+    pub months: Vec<ContractMonthRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ContractScheduleInput {
+    pub id: Option<String>,
+    pub description: String,
+    pub due_date: String,
+    pub amount: f64,
+    /// Само за UI: редът вече е фактуриран (сървърът проверява сам).
+    pub invoiced: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ContractInput {
+    pub kind: String,
+    pub number: String,
+    pub customer_id: String,
+    pub subject: String,
+    pub amount: f64,
+    pub vat_rate: f64,
+    pub vat_exemption_code: Option<String>,
+    pub currency: String,
+    pub shop_id: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub billing_day: i64,
+    pub notes: String,
+    pub schedule: Vec<ContractScheduleInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ContractDueSummary {
+    pub generated: i64,
+    pub errors: Vec<String>,
+}
+
 /// Client-side line for the receiving screen.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PurchaseLineInput {

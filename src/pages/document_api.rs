@@ -67,12 +67,52 @@ pub async fn create_document(
 ) -> Result<Sale, ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
-    use crate::db::{query, transaction_multi};
-    use crate::db_helpers::bind_ref;
-    use crate::models::{record_key, round2, vat_split};
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "pos.sell").await?;
+    if lines.iter().any(|l| l.discount_pct > 0.0) {
+        require_permission(&user_id, &company_id, "pos.discount").await?;
+    }
+    create_document_core(
+        user_id,
+        company_id,
+        shop_id,
+        doc_type,
+        customer_id,
+        issue_date,
+        tax_event_date,
+        due_date,
+        currency,
+        bank_account_id,
+        currency_rate,
+        payment_method,
+        note,
+        lines,
+    )
+    .await
+}
+
+#[cfg(feature = "server")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_document_core(
+    user_id: String,
+    company_id: String,
+    shop_id: Option<String>,
+    doc_type: String,
+    customer_id: Option<String>,
+    issue_date: Option<String>,
+    tax_event_date: Option<String>,
+    due_date: Option<String>,
+    currency: String,
+    bank_account_id: Option<String>,
+    currency_rate: f64,
+    payment_method: Option<String>,
+    note: Option<String>,
+    lines: Vec<DocLineInput>,
+) -> Result<Sale, ServerFnError> {
+    use crate::db::{query, transaction_multi};
+    use crate::db_helpers::bind_ref;
+    use crate::models::{record_key, round2, vat_split};
     if lines.is_empty() {
         return Err(ServerFnError::new("Документът няма редове."));
     }
@@ -98,7 +138,6 @@ pub async fn create_document(
     let mut subtotal = 0.0f64;
     let mut total = 0.0f64;
     let mut vat_total = 0.0f64;
-    let mut has_discount = false;
     for l in &lines {
         if !l.qty.is_finite() || l.qty <= 0.0 {
             return Err(ServerFnError::new("Невалидно количество."));
@@ -134,9 +173,6 @@ pub async fn create_document(
                 }
             }
         }
-        if l.discount_pct > 0.0 {
-            has_discount = true;
-        }
         let price_eur = round2(l.unit_price / rate);
         let gross = round2(l.qty * price_eur);
         let line_total = crate::pricing::line_total(gross, l.discount_pct, &l.discount_mode);
@@ -149,9 +185,6 @@ pub async fn create_document(
     total = round2(total);
     vat_total = round2(vat_total);
     let discount_total = round2(subtotal - total);
-    if has_discount {
-        require_permission(&user_id, &company_id, "pos.discount").await?;
-    }
 
     // Клиентът е задължителен за фактура и известия; фактурата изисква ЕИК.
     let mut customer_bind: Option<String> = None;

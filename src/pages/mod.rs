@@ -4,6 +4,8 @@ pub mod bank_accounts;
 pub mod bank_transactions;
 pub mod categories;
 pub mod companies;
+pub mod contracts;
+pub mod contracts_api;
 pub mod currencies;
 pub mod customers;
 pub mod dashboard;

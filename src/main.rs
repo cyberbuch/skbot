@@ -5,6 +5,7 @@ mod bank_import;
 mod batches;
 mod ecb;
 mod components;
+mod contracts;
 mod models;
 mod ods;
 mod pages;
@@ -43,6 +44,7 @@ use pages::bank_accounts::BankAccounts;
 use pages::bank_transactions::BankTransactions;
 use pages::categories::Categories;
 use pages::companies::Companies;
+use pages::contracts::Contracts;
 use pages::currencies::Currencies;
 use pages::customers::Customers;
 use pages::dashboard::Dashboard;
@@ -90,6 +92,8 @@ enum Route {
     Sales {},
     #[route("/documents")]
     Documents {},
+    #[route("/contracts")]
+    Contracts {},
     #[route("/sales/:id/receipt")]
     Receipt { id: String },
     #[route("/sales/:id/invoice")]
@@ -445,6 +449,7 @@ fn AppLayout() -> Element {
                     NavLink { to: "/pos", label: "POS — Каса" }
                     NavLink { to: "/sales", label: "Продажби" }
                     NavLink { to: "/documents", label: "Документи" }
+                    NavLink { to: "/contracts", label: "Договори" }
                     NavLink { to: "/shifts", label: "Смени" }
                     NavLink { to: "/payments", label: "Разплащания" }
                     NavLink { to: "/supplier-payments", label: "Плащания към доставчици" }
@@ -662,6 +667,7 @@ fn main() {
             eprintln!("CRITICAL: Database initialization failed: {}", e);
             std::process::exit(1);
         }
+        crate::server::contracts::spawn_scheduler(runtime);
     }
 
     dioxus::launch(App);
