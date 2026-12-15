@@ -337,6 +337,46 @@ h1 {
 
 .tech small { color: var(--muted); font-size: 0.86rem; }
 
+.platform-callout {
+  margin-top: 24px;
+  padding: 22px 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+}
+
+.platform-callout h3 {
+  margin: 0 0 10px;
+  font-size: 1.1rem;
+}
+
+.platform-callout p {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 0.96rem;
+}
+
+.platform-callout strong { color: var(--text); }
+.platform-callout a { color: var(--accent-2); }
+
+.platform-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.platform-pill {
+  display: inline-block;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
 /* About */
 .about { max-width: 780px; }
 
