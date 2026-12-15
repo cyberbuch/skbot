@@ -2,12 +2,12 @@ use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::{SelectInput, TextInput};
 use crate::components::search::SearchSelect;
-use crate::models::{DocLineInput, Product, VAT_RATES};
+use crate::models::{DocLineInput, Product, RetailSalesExport, VAT_RATES};
 use crate::ubl_standards::VAT_EXEMPTION_REASONS;
 use crate::pages::bank_accounts::fetch_bank_accounts;
 use crate::pages::customers::{fetch_customers, quick_create_customer};
 use crate::pages::currencies::get_ecb_rate;
-use crate::pages::document_api::{create_document, delete_document, fetch_documents, transform_document};
+use crate::pages::document_api::{create_document, delete_document, fetch_documents, fetch_retail_export, transform_document};
 use crate::pages::pos::fetch_pos_products;
 use crate::pages::products::quick_create_product;
 use crate::pages::shops::fetch_shops;
@@ -24,6 +24,17 @@ const DOC_TYPES: &[(&str, &str)] = &[
 ];
 
 const CURRENCIES: &[&str] = &["EUR", "USD", "GBP", "CHF", "BGN", "RON", "PLN", "TRY"];
+
+fn browser_month_defaults() -> (String, String) {
+    #[cfg(feature = "web")]
+    {
+        let now = js_sys::Date::new_0().to_iso_string().as_string().unwrap_or_default();
+        if now.len() >= 7 {
+            return (now[..4].to_string(), now[5..7].to_string());
+        }
+    }
+    (String::new(), String::new())
+}
 
 fn doc_label(t: &str) -> &'static str {
     match t {
@@ -45,6 +56,12 @@ pub fn Documents() -> Element {
     let mut notice = use_signal(|| None::<String>);
     let mut type_filter = use_signal(|| String::new());
     let mut customer_filter = use_signal(|| String::new());
+    let mut show_retail_export = use_signal(|| false);
+    let mut export_year = use_signal(|| String::new());
+    let mut export_month = use_signal(|| String::new());
+    let mut export_loading = use_signal(|| false);
+    let mut export_result = use_signal(|| None::<RetailSalesExport>);
+    let mut export_error = use_signal(|| None::<String>);
 
     let mut show_form = use_signal(|| false);
     let mut doc_type = use_signal(|| "invoice".to_string());
@@ -188,6 +205,31 @@ pub fn Documents() -> Element {
             }
         });
     });
+
+    let ex_user = user_id.clone();
+    let ex_company = company_id.clone();
+    let on_generate_retail = move |_| {
+        let uid = ex_user.clone();
+        let cid = ex_company.clone();
+        let y = export_year().trim().parse::<i64>().unwrap_or(0);
+        let m = export_month().trim().parse::<u32>().unwrap_or(0);
+        if !(1999..=2100).contains(&y) || !(1..=12).contains(&m) {
+            export_error.set(Some("Изберете валидни година и месец.".to_string()));
+            return;
+        }
+        let f = format!("{:04}-{:02}-01", y, m);
+        let t = format!("{:04}-{:02}-{:02}", y, m, crate::models::days_in_month(y, m));
+        export_error.set(None);
+        export_result.set(None);
+        export_loading.set(true);
+        spawn(async move {
+            match fetch_retail_export(uid, cid, f, t).await {
+                Ok(res) => export_result.set(Some(res)),
+                Err(e) => export_error.set(Some(e.to_string())),
+            }
+            export_loading.set(false);
+        });
+    };
 
     if company_id.is_empty() {
         return rsx! {
@@ -523,7 +565,19 @@ pub fn Documents() -> Element {
                         }
                     }
                 }
-                div { style: "margin-left: auto;",
+                div { style: "margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap;",
+                    Button {
+                        text: "Обединен експорт (каса/НАСЕЛЕНИЕ)".to_string(),
+                        variant: Some("secondary".to_string()),
+                        onclick: move |_| {
+                            let (y, m) = browser_month_defaults();
+                            export_year.set(y);
+                            export_month.set(m);
+                            export_result.set(None);
+                            export_error.set(None);
+                            show_retail_export.set(true);
+                        }
+                    }
                     Button {
                         text: "+ Нов документ".to_string(),
                         variant: Some("primary".to_string()),
@@ -1049,6 +1103,79 @@ pub fn Documents() -> Element {
             div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
                 Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_form.set(false) }
                 Button { text: "Създай".to_string(), variant: Some("primary".to_string()), disabled: Some(saving() || lines().is_empty()), onclick: on_save }
+            }
+        }
+
+        Modal {
+            is_open: show_retail_export(),
+            title: "Обединен месечен експорт (ДДС период)".to_string(),
+            on_close: move |_| show_retail_export.set(false),
+            max_width: 900,
+            dark: true,
+            p { style: "font-size: 13px; color: #b8ccda; margin-top: 0;",
+                "Всички завършени касови сметки (без фактурите) за избрания месец се обединяват в един XML файл (формат skbot-retail-v1) с купувач „НАСЕЛЕНИЕ“ — празни ЕИК и данъчен номер. Файлът е за целия месечен ДДС период и съдържа обобщени продукти, ДДС разбивка и списък на транзакциите."
+            }
+            div { class: "modal-grid-2",
+                div { class: "form-group",
+                    label { class: "form-label", "Година" }
+                    input { class: "form-input", r#type: "number", min: "1999", max: "2100", value: "{export_year}", oninput: move |e| export_year.set(e.value()) }
+                }
+                div { class: "form-group",
+                    label { class: "form-label", "Месец (ДДС период)" }
+                    select {
+                        class: "form-input",
+                        value: "{export_month}",
+                        onchange: move |e| export_month.set(e.value()),
+                        option { value: "1", selected: export_month() == "1", "01 — Януари" }
+                        option { value: "2", selected: export_month() == "2", "02 — Февруари" }
+                        option { value: "3", selected: export_month() == "3", "03 — Март" }
+                        option { value: "4", selected: export_month() == "4", "04 — Април" }
+                        option { value: "5", selected: export_month() == "5", "05 — Май" }
+                        option { value: "6", selected: export_month() == "6", "06 — Юни" }
+                        option { value: "7", selected: export_month() == "7", "07 — Юли" }
+                        option { value: "8", selected: export_month() == "8", "08 — Август" }
+                        option { value: "9", selected: export_month() == "9", "09 — Септември" }
+                        option { value: "10", selected: export_month() == "10", "10 — Октомври" }
+                        option { value: "11", selected: export_month() == "11", "11 — Ноември" }
+                        option { value: "12", selected: export_month() == "12", "12 — Декември" }
+                    }
+                }
+            }
+            if let Some(err) = export_error() {
+                Alert { message: err, alert_type: Some("danger".to_string()) }
+            }
+            div { style: "display: flex; gap: 10px; justify-content: flex-start; margin-bottom: 12px;",
+                Button {
+                    text: if export_loading() { "Генериране...".to_string() } else { "Генерирай XML".to_string() },
+                    variant: Some("primary".to_string()),
+                    disabled: Some(export_loading()),
+                    onclick: on_generate_retail
+                }
+            }
+            if let Some(res) = export_result() {
+                div { class: "modal-summary", style: "justify-content: flex-start;",
+                    div { span { class: "lbl", "Касови сметки" } div { class: "val", "{res.sales_count}" } }
+                    div { span { class: "lbl", "Продуктови редове" } div { class: "val", "{res.line_count}" } }
+                    div { span { class: "lbl", "Нето" } div { class: "val", "{res.net_total:.2} EUR" } }
+                    div { span { class: "lbl", "ДДС" } div { class: "val", "{res.vat_total:.2} EUR" } }
+                    div { span { class: "lbl", "Общо" } div { class: "val total", "{res.total:.2} EUR" } }
+                }
+                div { style: "display: flex; align-items: center; gap: 10px; margin: 12px 0; flex-wrap: wrap;",
+                    Button {
+                        text: "Свали XML".to_string(),
+                        variant: Some("success".to_string()),
+                        onclick: move |_| {
+                            if let Some(r) = export_result() {
+                                crate::ods::download_bytes(&r.file_name, r.xml.as_bytes());
+                            }
+                        }
+                    }
+                    span { style: "font-size: 12px; color: #8fb0c6;", "{res.file_name}" }
+                }
+                pre { style: "background: rgba(8,16,24,0.45); border: 1px solid #355268; border-radius: 8px; padding: 12px; font-size: 10.5px; color: #cfe1ee; max-height: 260px; overflow: auto; white-space: pre;", "{res.xml}" }
+            }
+            div { class: "modal-actions",
+                Button { text: "Затвори".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_retail_export.set(false) }
             }
         }
     }

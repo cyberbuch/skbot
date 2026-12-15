@@ -93,6 +93,38 @@ pub async fn fetch_pos_products(
     Ok(products)
 }
 
+/// Връща (или създава) системния клиент „НАСЕЛЕНИЕ“ за фирмата — купувач по подразбиране в POS.
+#[server]
+pub async fn ensure_population_customer(
+    user_id: String,
+    company_id: String,
+) -> Result<crate::models::Customer, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::{fetch_one, query};
+    use crate::models::Customer;
+    use crate::server::guard::require_member;
+    require_member(&user_id, &company_id).await?;
+
+    let existing: Option<Customer> = fetch_one(
+        "SELECT * FROM customer WHERE company_id = type::record($company_id) AND name = 'НАСЕЛЕНИЕ' LIMIT 1",
+        params!(company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    if let Some(c) = existing {
+        return Ok(c);
+    }
+    let created: Option<Customer> = fetch_one(
+        "CREATE customer SET company_id = type::record($company_id), name = 'НАСЕЛЕНИЕ', discount_pct = 0, discount_mode = 'pct', is_active = true RETURN AFTER",
+        params!(company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let _ = query;
+    created.ok_or_else(|| ServerFnError::new("Неуспешно създаване на клиент НАСЕЛЕНИЕ."))
+}
+
 #[server]
 pub async fn fetch_open_shift(user_id: String, company_id: String, shop_id: String) -> Result<Option<Shift>, ServerFnError> {
     let __sess_token = user_id.clone();

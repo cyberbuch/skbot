@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           elementFormDefault="qualified"
+           attributeFormDefault="unqualified">
+
+  <xs:annotation>
+    <xs:documentation>
+      skbot-retail-v1 — обединен месечен експорт на касови продажби (сметки)
+      към купувач „НАСЕЛЕНИЕ“ с празни ЕИК и данъчен номер.
+      Генерира се от skbot (Documents -> „Обединен експорт (каса/НАСЕЛЕНИЕ)“).
+      Файл: retail-sales-YYYYMM.xml, документ: RETAIL-YYYYMM.
+    </xs:documentation>
+  </xs:annotation>
+
+  <xs:element name="SalesDocument" type="SalesDocumentType"/>
+
+  <xs:complexType name="SalesDocumentType">
+    <xs:sequence>
+      <xs:element name="Document" type="DocumentType"/>
+      <xs:element name="Supplier" type="PartyType"/>
+      <xs:element name="Customer" type="CustomerType"/>
+      <xs:element name="Totals" type="TotalsType"/>
+      <xs:element name="Products" type="ProductsType"/>
+      <xs:element name="Transactions" type="TransactionsType"/>
+    </xs:sequence>
+    <xs:attribute name="format" type="xs:string" use="required" fixed="skbot-retail-v1"/>
+  </xs:complexType>
+
+  <xs:complexType name="DocumentType">
+    <xs:sequence>
+      <xs:element name="Number" type="xs:string"/>
+      <xs:element name="DocType" type="xs:string"/>
+      <xs:element name="IssueDate" type="xs:date"/>
+      <xs:element name="PeriodFrom" type="xs:date"/>
+      <xs:element name="PeriodTo" type="xs:date"/>
+      <xs:element name="Currency" type="xs:string"/>
+      <xs:element name="Note" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="PartyType">
+    <xs:sequence>
+      <xs:element name="Name" type="xs:string"/>
+      <xs:element name="EIK" type="xs:string"/>
+      <xs:element name="VATNumber" type="xs:string"/>
+      <xs:element name="Address" type="xs:string"/>
+      <xs:element name="City" type="xs:string"/>
+      <xs:element name="MOL" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="CustomerType">
+    <xs:sequence>
+      <xs:element name="Name" type="xs:string"/>
+      <xs:element name="EIK" type="xs:string"/>
+      <xs:element name="VATNumber" type="xs:string"/>
+      <xs:element name="Country" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="TotalsType">
+    <xs:sequence>
+      <xs:element name="SalesCount" type="xs:nonNegativeInteger"/>
+      <xs:element name="TransactionLineCount" type="xs:nonNegativeInteger"/>
+      <xs:element name="ProductLineCount" type="xs:nonNegativeInteger"/>
+      <xs:element name="NetTotal" type="xs:decimal"/>
+      <xs:element name="VatTotal" type="xs:decimal"/>
+      <xs:element name="Total" type="xs:decimal"/>
+      <xs:element name="VatBreakdown" type="VatBreakdownType"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="VatBreakdownType">
+    <xs:sequence>
+      <xs:element name="Vat" type="VatGroupType" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="VatGroupType">
+    <xs:sequence>
+      <xs:element name="Taxable" type="xs:decimal"/>
+      <xs:element name="VatAmount" type="xs:decimal"/>
+      <xs:element name="TotalAmount" type="xs:decimal"/>
+    </xs:sequence>
+    <xs:attribute name="rate" type="xs:decimal" use="required"/>
+    <xs:attribute name="category" type="xs:string" use="required"/>
+    <xs:attribute name="exemptionCode" type="xs:string" use="required"/>
+    <xs:attribute name="exemptionName" type="xs:string" use="required"/>
+    <xs:attribute name="legalBasis" type="xs:string" use="required"/>
+  </xs:complexType>
+
+  <xs:complexType name="ProductsType">
+    <xs:sequence>
+      <xs:element name="Product" type="ProductType" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="ProductType">
+    <xs:sequence>
+      <xs:element name="Name" type="xs:string"/>
+      <xs:element name="Unit" type="xs:string"/>
+      <xs:element name="UnitCode" type="xs:string"/>
+      <xs:element name="Quantity" type="xs:decimal"/>
+      <xs:element name="UnitPrice" type="xs:decimal"/>
+      <xs:element name="DiscountPct" type="xs:decimal"/>
+      <xs:element name="VatRate" type="xs:decimal"/>
+      <xs:element name="VatExemptionCode" type="xs:string"/>
+      <xs:element name="VatExemptionReason" type="xs:string"/>
+      <xs:element name="NetAmount" type="xs:decimal"/>
+      <xs:element name="VatAmount" type="xs:decimal"/>
+      <xs:element name="TotalAmount" type="xs:decimal"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="TransactionsType">
+    <xs:sequence>
+      <xs:element name="Transaction" type="TransactionType" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="TransactionType">
+    <xs:sequence>
+      <xs:element name="Number" type="xs:integer"/>
+      <xs:element name="Date" type="xs:date"/>
+      <xs:element name="Cashier" type="xs:string"/>
+      <xs:element name="NetTotal" type="xs:decimal"/>
+      <xs:element name="VatTotal" type="xs:decimal"/>
+      <xs:element name="Total" type="xs:decimal"/>
+      <xs:element name="Payments" type="PaymentsType"/>
+      <xs:element name="Items" type="ItemsType"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="PaymentsType">
+    <xs:sequence>
+      <xs:element name="Payment" type="PaymentType" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="PaymentType">
+    <xs:attribute name="method" type="xs:string" use="required"/>
+    <xs:attribute name="amount" type="xs:decimal" use="required"/>
+  </xs:complexType>
+
+  <xs:complexType name="ItemsType">
+    <xs:sequence>
+      <xs:element name="Item" type="ItemType" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:complexType name="ItemType">
+    <xs:sequence>
+      <xs:element name="Name" type="xs:string"/>
+      <xs:element name="Unit" type="xs:string"/>
+      <xs:element name="Quantity" type="xs:decimal"/>
+      <xs:element name="UnitPrice" type="xs:decimal"/>
+      <xs:element name="DiscountPct" type="xs:decimal"/>
+      <xs:element name="VatRate" type="xs:decimal"/>
+      <xs:element name="VatExemptionCode" type="xs:string" minOccurs="0"/>
+      <xs:element name="NetAmount" type="xs:decimal"/>
+      <xs:element name="VatAmount" type="xs:decimal"/>
+      <xs:element name="TotalAmount" type="xs:decimal"/>
+    </xs:sequence>
+  </xs:complexType>
+
+</xs:schema>

@@ -147,11 +147,76 @@
           <h3>AI сканиране на доставки</h3>
           <p>Снимка, PDF или UBL XML на фактура се превръща в чернова доставка с разпознат доставчик (ЕИК/Име/VIES) и самообучаващо се обвързване на продукти.</p>
         </article>
+        <article class="card">
+          <div class="ico">🧮</div>
+          <h3>XML експорт за счетоводство</h3>
+          <p>Обединен месечен файл <code>skbot-retail-v1</code> за всички касови продажби към купувач НАСЕЛЕНИЕ (празни ЕИК/ДДС) — обобщени продукти, транзакции, плащания и ДДС разбивка, с XSD схема.</p>
+        </article>
       </div>
     </div>
   </section>
 
-  <section id="tech" class="section section-alt">
+
+  <section id="retail-export" class="section section-alt">
+    <div class="wrap">
+      <h2 class="section-title">Касови продажби за счетоводството — един XML за месеца</h2>
+      <p class="section-sub">Формат <code>skbot-retail-v1</code> — обединен месечен експорт с XSD схема и готови препоръки за импорт в счетоводна програма.</p>
+
+      <div class="retail-grid">
+        <div class="retail-copy">
+          <p>
+            При продажби на каса купувачът се води <strong>НАСЕЛЕНИЕ</strong> с празни ЕИК и данъчен номер,
+            а ДДС периодът е <strong>месечен</strong>. Вместо ръчно обединяване на стотици касови бонове,
+            skbot генерира <strong>един месечен XML файл</strong> за импорт като един документ продажби.
+          </p>
+          <ul class="check-list">
+            <li>Купувач <strong>НАСЕЛЕНИЕ</strong> с празни ЕИК и ДДС номер; доставчик — активната фирма.</li>
+            <li>Продукти, обобщени по продукт, цена, отстъпка, мярка, ДДС ставка и основание (VATEX).</li>
+            <li>Отделни транзакции по касова бележка — касиер, плащания, редове и суми.</li>
+            <li>ДДС разбивка по ставка, категория и правно основание за неначисляване на ДДС.</li>
+            <li>Файл <code>retail-sales-YYYYMM.xml</code>, документ <code>RETAIL-YYYYMM</code>, период 1-во до последно число на месеца.</li>
+            <li>В POS страницата клиентът по подразбиране е <strong>НАСЕЛЕНИЕ</strong>.</li>
+          </ul>
+          <div class="doc-links">
+            <a class="btn btn-primary" href="schemas/skbot-retail-v1.xsd" download>Изтегли XSD схемата</a>
+            <a class="btn btn-ghost" href="https://github.com/cyberbuch/skbot/blob/main/docs/retail-cash-export.md" target="_blank" rel="noopener">Документация и препоръки</a>
+          </div>
+        </div>
+
+        <div class="code-card" aria-label="Примерен XML експорт">
+          <div class="mock-head">
+            <span class="dots"><i></i><i></i><i></i></span>
+            <span class="mock-title">retail-sales-202612.xml</span>
+          </div>
+          <pre><code>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
+&lt;SalesDocument format="skbot-retail-v1"&gt;
+  &lt;Document&gt;
+    &lt;Number&gt;RETAIL-202612&lt;/Number&gt;
+    &lt;DocType&gt;retail_sales&lt;/DocType&gt;
+    &lt;PeriodFrom&gt;2026-12-01&lt;/PeriodFrom&gt;
+    &lt;PeriodTo&gt;2026-12-31&lt;/PeriodTo&gt;
+    &lt;Currency&gt;EUR&lt;/Currency&gt;
+  &lt;/Document&gt;
+  &lt;Supplier&gt;...&lt;/Supplier&gt;
+  &lt;Customer&gt;
+    &lt;Name&gt;НАСЕЛЕНИЕ&lt;/Name&gt;
+    &lt;EIK&gt;&lt;/EIK&gt;
+    &lt;VATNumber&gt;&lt;/VATNumber&gt;
+  &lt;/Customer&gt;
+  &lt;Totals&gt;
+    &lt;NetTotal&gt;10.00&lt;/NetTotal&gt;
+    &lt;VatTotal&gt;2.00&lt;/VatTotal&gt;
+    &lt;Total&gt;12.00&lt;/Total&gt;
+  &lt;/Totals&gt;
+  &lt;Products&gt;...&lt;/Products&gt;
+  &lt;Transactions&gt;...&lt;/Transactions&gt;
+&lt;/SalesDocument&gt;</code></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tech" class="section">
     <div class="wrap">
       <h2 class="section-title">Технологии</h2>
       <p class="section-sub">Един компактен стек, който се пуска локално или в контейнери.</p>

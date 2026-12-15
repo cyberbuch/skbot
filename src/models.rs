@@ -688,6 +688,19 @@ pub struct BankTransaction {
     pub created_at: Option<String>,
 }
 
+/// Резултат от обединен експорт на касови продажби (НАСЕЛЕНИЕ) за период.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct RetailSalesExport {
+    pub xml: String,
+    pub file_name: String,
+    pub sales_count: i64,
+    pub line_count: i64,
+    pub net_total: f64,
+    pub vat_total: f64,
+    pub total: f64,
+}
+
 /// Портфейл (общо наименование за банкова сметка или каса).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]

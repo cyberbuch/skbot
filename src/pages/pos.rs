@@ -7,7 +7,7 @@ use crate::pages::shifts::open_shift;
 use crate::pages::shops::fetch_registers;
 use dioxus::prelude::*;
 
-use crate::pages::pos_api::{complete_sale, delete_held, fetch_held, fetch_held_lines, fetch_open_shift, fetch_product_serials};
+use crate::pages::pos_api::{complete_sale, delete_held, ensure_population_customer, fetch_held, fetch_held_lines, fetch_open_shift, fetch_product_serials};
 pub use crate::pages::pos_api::fetch_pos_products;
 
 #[component]
@@ -18,6 +18,7 @@ pub fn Pos() -> Element {
     let mut search = use_signal(|| String::new());
     let mut cat_filter = use_signal(|| String::new());
     let mut customer_id = use_signal(|| String::new());
+    let mut population_id = use_signal(|| String::new());
     let mut doc_type = use_signal(|| "receipt".to_string());
     let mut note = use_signal(|| String::new());
     let mut due_date = use_signal(|| String::new());
@@ -105,6 +106,27 @@ pub fn Pos() -> Element {
             fetch_customers(uid, cid).await
         }
     })?;
+
+    let pop_user = user_id.clone();
+    let pop_company = company_id.clone();
+    let population = use_server_future(move || {
+        let uid = pop_user.clone();
+        let cid = pop_company.clone();
+        async move {
+            if cid.is_empty() { return Ok(None); }
+            ensure_population_customer(uid, cid).await.map(Some)
+        }
+    })?;
+    use_effect(move || {
+        if let Some(Ok(Some(c))) = &*population.read() {
+            if let Some(id) = &c.id {
+                population_id.set(id.clone());
+                if customer_id.peek().is_empty() {
+                    customer_id.set(id.clone());
+                }
+            }
+        }
+    });
 
     let he_user = user_id.clone();
     let he_company = company_id.clone();
@@ -306,7 +328,7 @@ pub fn Pos() -> Element {
                     cart.set(vec![]);
                     cash_amount.set(String::new());
                     card_amount.set(String::new());
-                    customer_id.set(String::new());
+                    customer_id.set(population_id());
                     doc_type.set("receipt".to_string());
                     note.set(String::new());
                     due_date.set(String::new());
@@ -350,7 +372,7 @@ pub fn Pos() -> Element {
             match complete_sale(uid, cid, sid, None, cust, n, None, lines, vec![], true, "receipt".to_string()).await {
                 Ok(_) => {
                     cart.set(vec![]);
-                    customer_id.set(String::new());
+                    customer_id.set(population_id());
                     note.set(String::new());
                     tick += 1;
                 }
@@ -427,10 +449,20 @@ pub fn Pos() -> Element {
         mq && mc
     }).cloned().collect();
 
-    let customer_options: Vec<(String, String)> = match &*customers.read() {
-        Some(Ok(list)) => list.iter().map(|c| (c.id.clone().unwrap_or_default(), c.name.clone())).collect(),
-        _ => vec![],
-    };
+    let pop_id_val = population_id();
+    let mut customer_options: Vec<(String, String)> = Vec::new();
+    if !pop_id_val.is_empty() {
+        customer_options.push((pop_id_val.clone(), "НАСЕЛЕНИЕ".to_string()));
+    }
+    if let Some(Ok(list)) = &*customers.read() {
+        for c in list.iter() {
+            let id = c.id.clone().unwrap_or_default();
+            if id == pop_id_val || c.name.trim().eq_ignore_ascii_case("НАСЕЛЕНИЕ") {
+                continue;
+            }
+            customer_options.push((id, c.name.clone()));
+        }
+    }
     let register_options: Vec<(String, String)> = match &*registers.read() {
         Some(Ok(list)) => list.iter().filter(|r| r.is_active).map(|r| (r.id.clone().unwrap_or_default(), r.name.clone())).collect(),
         _ => vec![],
@@ -691,7 +723,7 @@ pub fn Pos() -> Element {
                         }
 
                         div { style: "margin-top: 12px;",
-                            label { class: "form-label", "Клиент (по избор)" }
+                            label { class: "form-label", "Клиент (по подразбиране: НАСЕЛЕНИЕ)" }
                             select {
                                 class: "form-input",
                                 value: "{customer_id}",

@@ -659,3 +659,73 @@ pub async fn delete_document(
     .map_err(ServerFnError::new)?;
     Ok(())
 }
+
+/// Обединен експорт на всички завършени касови продажби (сметки) за период
+/// като един документ за счетоводна програма, с купувач „НАСЕЛЕНИЕ“.
+#[server]
+pub async fn fetch_retail_export(
+    user_id: String,
+    company_id: String,
+    from: String,
+    to: String,
+) -> Result<crate::models::RetailSalesExport, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::{fetch_all, fetch_one};
+    use crate::models::{Company, Payment, Sale, SaleLine};
+    use crate::server::guard::require_member;
+    require_member(&user_id, &company_id).await?;
+    let (from_dt, to_dt) = crate::pages::reports::date_bounds(&from, &to)?;
+
+    let company: Company = fetch_one(
+        "SELECT * FROM ONLY type::record($company_id)",
+        params! { "company_id" => company_id.clone() },
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Фирмата не е намерена."))?;
+    let sale_where = "company_id = type::record($company_id) AND kind = 'sale' AND doc_type = 'receipt' AND status = 'completed' AND merged_into_id = NONE AND created_at >= type::datetime($from_dt) AND created_at <= type::datetime($to_dt)";
+    let binds_base = params! {
+        "company_id" => company_id.clone(),
+        "from_dt" => from_dt.clone(),
+        "to_dt" => to_dt.clone(),
+    };
+    let sales: Vec<Sale> = fetch_all(
+        &format!(
+            "SELECT *, user_id.name AS user_name FROM sale WHERE {} ORDER BY created_at ASC",
+            sale_where
+        ),
+        binds_base.clone(),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    if sales.is_empty() {
+        return Err(ServerFnError::new(
+            "Няма завършени касови продажби (сметки) в избрания период.",
+        ));
+    }
+    let lines: Vec<SaleLine> = fetch_all(
+        &format!(
+            "SELECT * FROM sale_line WHERE sale_id IN (SELECT VALUE id FROM sale WHERE {})",
+            sale_where
+        ),
+        binds_base.clone(),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    if lines.is_empty() {
+        return Err(ServerFnError::new("Няма редове в касовите продажби за периода."));
+    }
+    let payments: Vec<Payment> = fetch_all(
+        &format!(
+            "SELECT * FROM payment WHERE sale_id IN (SELECT VALUE id FROM sale WHERE {})",
+            sale_where
+        ),
+        binds_base,
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    Ok(crate::retail_export::build_retail_export(
+        &company, &sales, &lines, &payments, &from, &to,
+    ))
+}
