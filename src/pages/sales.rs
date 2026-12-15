@@ -417,6 +417,7 @@ pub fn Sales() -> Element {
                             discount_pct: l.discount_pct,
                             discount_mode: crate::pricing::normalize_mode(&l.discount_mode),
                             vat_rate: l.vat_rate,
+                            vat_exemption_code: l.vat_exemption_code.clone(),
                             track_stock: false,
                             unit_coeff: if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
                             unit_name: l.unit_name.clone(),
@@ -520,6 +521,7 @@ pub fn Sales() -> Element {
                         discount_pct: 0.0,
                         discount_mode: "pct".to_string(),
                         vat_rate: p.vat_rate,
+                        vat_exemption_code: None,
                         track_stock: p.track_stock && !p.is_service,
                         unit_coeff: 1.0,
                         unit_name: p.unit_name.clone().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| "бр".to_string()),
@@ -562,6 +564,7 @@ pub fn Sales() -> Element {
                 discount_pct: add_discount(),
                 discount_mode: "pct".to_string(),
                 vat_rate: p.vat_rate,
+                vat_exemption_code: None,
                 track_stock: p.track_stock && !p.is_service,
                 unit_coeff: 1.0,
                 unit_name: p.unit_name.clone().unwrap_or_default(),
@@ -818,7 +821,7 @@ pub fn Sales() -> Element {
             is_open: edit_open(),
             title: "Редакция на продажба".to_string(),
             on_close: move |_| edit_open.set(false),
-            max_width: 950,
+            max_width: 1180,
             dark: true,
             p { style: "font-size: 13px; color: #7f8c8d; margin-bottom: 10px;",
                 "Сметка №{edit_number} — промените коригират наличностите. Плащанията не се променят."
@@ -833,17 +836,64 @@ pub fn Sales() -> Element {
                     input { class: "form-input", r#type: "date", value: "{edit_due}", oninput: move |e| edit_due.set(e.value()) }
                 }
             }
-            table { class: "table",
-                thead { tr { th { "Продукт" } th { "К-во" } th { "Цена" } th { "Отст. %" } th { "ДДС %" } th { "" } } }
-                tbody {
-                    for (idx, l) in edit_lines().iter().enumerate() {
-                        tr {
-                            td { "{l.name}" }
-                            td { input { class: "form-input", style: "width: 80px;", r#type: "number", min: "0", step: "0.001", value: "{l.qty}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.qty = if v.is_finite() { v } else { 0.0 }; } edit_lines.set(ls); } } }
-                            td { input { class: "form-input", style: "width: 100px;", r#type: "number", min: "0", step: "0.01", value: "{l.unit_price}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.unit_price = if v.is_finite() { v } else { 0.0 }; } edit_lines.set(ls); } } }
-                            td { input { class: "form-input", style: "width: 70px;", r#type: "number", min: "0", max: "100", value: "{l.discount_pct}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.discount_pct = v; } edit_lines.set(ls); } } }
-                            td { "{l.vat_rate:.0}%" }
-                            td { button { style: "border:none;background:none;color:#e74c3c;cursor:pointer;font-size:16px;", onclick: move |_| { let mut ls = edit_lines(); ls.remove(idx); edit_lines.set(ls); }, "×" } }
+            div { class: "purchase-lines-wrap",
+                table { class: "table",
+                    thead { tr { th { "Продукт" } th { "К-во" } th { "Цена" } th { "Отст. %" } th { "ДДС" } th { "Основание за неначисляване на ДДС" } th { "" } } }
+                    tbody {
+                        for (idx, l) in edit_lines().iter().enumerate() {
+                            tr {
+                                td { div { class: "purchase-line-name", "{l.name}" } }
+                                td { input { class: "form-input", style: "width: 80px;", r#type: "number", min: "0", step: "0.001", value: "{l.qty}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.qty = if v.is_finite() { v } else { 0.0 }; } edit_lines.set(ls); } } }
+                                td { input { class: "form-input", style: "width: 100px;", r#type: "number", min: "0", step: "0.01", value: "{l.unit_price}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.unit_price = if v.is_finite() { v } else { 0.0 }; } edit_lines.set(ls); } } }
+                                td { input { class: "form-input", style: "width: 70px;", r#type: "number", min: "0", max: "100", value: "{l.discount_pct}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.discount_pct = v; } edit_lines.set(ls); } } }
+                                td {
+                                    select {
+                                        class: "form-input",
+                                        style: "width: 78px;",
+                                        value: "{l.vat_rate}",
+                                        onchange: move |e| {
+                                            let v = e.value().parse::<f64>().unwrap_or(20.0);
+                                            let mut ls = edit_lines();
+                                            if let Some(x) = ls.get_mut(idx) {
+                                                x.vat_rate = v;
+                                                if v != 0.0 { x.vat_exemption_code = None; }
+                                            }
+                                            edit_lines.set(ls);
+                                        },
+                                        for (r, _) in crate::models::VAT_RATES {
+                                            option { value: "{r}", selected: l.vat_rate == *r, "{r}%" }
+                                        }
+                                    }
+                                }
+                                td {
+                                    if l.vat_rate == 0.0 {
+                                        select {
+                                            class: "form-input",
+                                            style: "min-width: 240px;",
+                                            value: "{l.vat_exemption_code.clone().unwrap_or_default()}",
+                                            onchange: move |e| {
+                                                let v = e.value();
+                                                let mut ls = edit_lines();
+                                                if let Some(x) = ls.get_mut(idx) {
+                                                    x.vat_exemption_code = if v.is_empty() { None } else { Some(v) };
+                                                }
+                                                edit_lines.set(ls);
+                                            },
+                                            option { value: "", selected: l.vat_exemption_code.is_none(), "Изберете основание..." }
+                                            for reason in crate::ubl_standards::VAT_EXEMPTION_REASONS.iter() {
+                                                option {
+                                                    value: "{reason.code}",
+                                                    selected: l.vat_exemption_code.as_deref() == Some(reason.code),
+                                                    "{reason.code} — {reason.name_bg} ({reason.legal_basis_bg})"
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        span { style: "color: #8fa9b1;", "—" }
+                                    }
+                                }
+                                td { button { class: "purchase-line-remove", r#type: "button", onclick: move |_| { let mut ls = edit_lines(); ls.remove(idx); edit_lines.set(ls); }, "×" } }
+                            }
                         }
                     }
                 }

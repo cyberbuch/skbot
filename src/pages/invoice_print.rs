@@ -122,16 +122,26 @@ fn InvoiceCopy(data: ReceiptData, original: Option<Sale>, copy_label: String, br
         .and_then(|c| c.mol.clone())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let zero_vat_reason = d.lines.iter().find_map(|l| {
+    let mut zero_vat_reasons: Vec<String> = Vec::new();
+    for l in &d.lines {
         if l.vat_rate == 0.0 {
-            l.vat_exemption_code
+            if let Some(r) = l
+                .vat_exemption_code
                 .as_deref()
                 .and_then(crate::ubl_standards::vat_exemption_reason)
-                .map(|r| format!("{} — {}", r.name_bg, r.legal_basis_bg))
-        } else {
-            None
+            {
+                let txt = format!("{} — {}", r.name_bg, r.legal_basis_bg);
+                if !zero_vat_reasons.contains(&txt) {
+                    zero_vat_reasons.push(txt);
+                }
+            }
         }
-    });
+    }
+    let zero_vat_reason = if zero_vat_reasons.is_empty() {
+        None
+    } else {
+        Some(zero_vat_reasons.join("; "))
+    };
     let cashier = d
         .sale
         .user_name
@@ -271,7 +281,7 @@ fn InvoiceCopy(data: ReceiptData, original: Option<Sale>, copy_label: String, br
             }
             if let Some(reason) = &zero_vat_reason {
                 div { style: "margin-bottom: 20px; font-size: 12px;",
-                    strong { "Основание за 0% ДДС: " }
+                    strong { "Основание за неначисляване на ДДС: " }
                     "{reason}"
                 }
             }

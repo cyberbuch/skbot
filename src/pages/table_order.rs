@@ -466,6 +466,7 @@ pub fn TableOrder(id: String) -> Element {
             discount_pct: l.discount_pct,
             discount_mode: l.discount_mode.clone(),
             vat_rate: l.vat_rate,
+            vat_exemption_code: None,
             track_stock: l.track_stock,
             unit_coeff: l.unit_coeff,
             unit_name: l.unit_name.clone(),

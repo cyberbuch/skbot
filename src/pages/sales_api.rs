@@ -98,6 +98,28 @@ pub async fn update_sale(
         if !VAT_RATES.iter().any(|(r, _)| *r == line.vat_rate) {
             return Err(ServerFnError::new("Невалидна ДДС ставка."));
         }
+        if line.vat_rate == 0.0 {
+            let code = line
+                .vat_exemption_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match code {
+                Some(c) if crate::ubl_standards::vat_exemption_reason(c).is_some() => {}
+                Some(c) => {
+                    return Err(ServerFnError::new(format!(
+                        "Невалидно основание за неначисляване на ДДС: {}.",
+                        c
+                    )))
+                }
+                None => {
+                    return Err(ServerFnError::new(format!(
+                        "Изберете основание за неначисляване на ДДС за ред „{}“.",
+                        line.name
+                    )))
+                }
+            }
+        }
         if line.discount_pct > 0.0 {
             has_discount = true;
         }
@@ -258,7 +280,15 @@ pub async fn update_sale(
             .get(&line.product_id)
             .cloned()
             .unwrap_or((None, None));
-        let vat_code = if line.vat_rate == 0.0 { old_vat_code } else { None };
+        let vat_code = if line.vat_rate == 0.0 {
+            line.vat_exemption_code
+                .as_deref()
+                .and_then(crate::ubl_standards::vat_exemption_reason)
+                .map(|r| r.code.to_string())
+                .or(old_vat_code)
+        } else {
+            None
+        };
         tx_params.push((format!("n{n}_vat_exemption_code"), bind_ref(&vat_code)));
         tx_params.push((format!("n{n}_unit_code"), bind_ref(&old_unit_code)));
     }

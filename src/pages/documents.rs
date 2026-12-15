@@ -862,7 +862,7 @@ pub fn Documents() -> Element {
                 } else {
                     table { class: "table",
                         thead { tr {
-                            th { "Продукт" } th { "Колич." } th { "Сериен №" } th { "Цена" } th { "Отстъпка %" } th { "ДДС" } th { "Основание за 0% ДДС" } th { "Сума" } th { "" }
+                            th { "Продукт" } th { "Колич." } th { "Сериен №" } th { "Цена" } th { "Отстъпка %" } th { "ДДС" } th { "Основание за неначисляване на ДДС" } th { "Сума" } th { "" }
                         } }
                         tbody {
                             for (idx, l) in lines().iter().enumerate() {

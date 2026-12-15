@@ -863,6 +863,9 @@ pub struct SaleLineInput {
     #[serde(default)]
     pub discount_mode: String,
     pub vat_rate: f64,
+    /// Основание за неначисляване на ДДС (код VATEX-EU-...; задължително при 0%).
+    #[serde(default)]
+    pub vat_exemption_code: Option<String>,
     pub track_stock: bool,
     pub unit_coeff: f64,
     pub unit_name: String,
