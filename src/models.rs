@@ -1060,11 +1060,84 @@ pub struct VatReportRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct CounterpartyRow {
+    pub id: String,
+    pub name: String,
+    pub eik: String,
+    /// "customer" | "supplier"
+    pub kind: String,
+    pub documents: i64,
+    pub returns_count: i64,
+    /// Нетен оборот: продажби/доставки минус връщания (в EUR).
+    pub turnover: f64,
+    /// Брутни продажби/доставки (положителна стойност).
+    pub gross_total: f64,
+    /// Връщания (положителна величина).
+    pub returns_total: f64,
+    pub vat: f64,
+    pub paid: f64,
+    pub outstanding: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ProductReportRow {
+    pub product_id: String,
+    pub name: String,
+    pub qty_sold: f64,
+    pub qty_returned: f64,
+    pub qty_net: f64,
+    pub sales_total: f64,
+    pub returns_total: f64,
+    pub net_turnover: f64,
+    pub net_revenue: f64,
+    pub purchase_qty: f64,
+    pub purchase_total: f64,
+    pub profit: f64,
+    pub margin_pct: f64,
+    pub stock_qty: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct TurnoverDayRow {
+    pub date: String,
+    pub sales_count: i64,
+    pub sales_total: f64,
+    pub returns_total: f64,
+    pub net_sales: f64,
+    pub purchases_total: f64,
+    pub expenses_total: f64,
+    pub profit: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ChronologyRow {
+    pub date: String,
+    /// "sale" | "return" | "purchase" | "purchase_return" | "expense" | "supplier_payment"
+    pub kind: String,
+    pub kind_label: String,
+    pub document: String,
+    pub counterparty: String,
+    pub description: String,
+    /// Положителна = приход/увеличение, отрицателна = разход/изплащане.
+    pub amount: f64,
+    pub user_name: String,
+    pub sort_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
 pub struct ReportData {
     pub sales_count: i64,
     pub sales_total: f64,
     pub returns_count: i64,
     pub returns_total: f64,
+    pub purchases_count: i64,
+    pub purchases_total: f64,
+    pub purchases_vat: f64,
     pub vat_total: f64,
     pub profit: f64,
     pub expenses_total: f64,
@@ -1072,6 +1145,11 @@ pub struct ReportData {
     pub by_product: Vec<ReportRow>,
     pub by_cashier: Vec<ReportRow>,
     pub by_vat: Vec<VatReportRow>,
+    pub by_customer: Vec<CounterpartyRow>,
+    pub by_supplier: Vec<CounterpartyRow>,
+    pub products: Vec<ProductReportRow>,
+    pub turnover_daily: Vec<TurnoverDayRow>,
+    pub chronology: Vec<ChronologyRow>,
 }
 
 /// One row of the Bulgarian VAT sales journal (Дневник на продажбите).
