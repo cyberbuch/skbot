@@ -7,6 +7,7 @@ mod models;
 mod ods;
 mod pages;
 mod pricing;
+mod ubl_standards;
 mod server;
 mod validate;
 

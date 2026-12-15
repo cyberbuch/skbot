@@ -109,6 +109,28 @@ pub async fn create_document(
         if !VAT_RATES.iter().any(|(r, _)| *r == l.vat_rate) {
             return Err(ServerFnError::new("Невалидна ДДС ставка."));
         }
+        if l.vat_rate == 0.0 {
+            let code = l
+                .vat_exemption_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match code {
+                Some(c) if crate::ubl_standards::vat_exemption_reason(c).is_some() => {}
+                Some(c) => {
+                    return Err(ServerFnError::new(format!(
+                        "Невалидно основание за 0% ДДС: {}.",
+                        c
+                    )))
+                }
+                None => {
+                    return Err(ServerFnError::new(format!(
+                        "Изберете основание за 0% ДДС за ред „{}“.",
+                        l.name
+                    )))
+                }
+            }
+        }
         if l.discount_pct > 0.0 {
             has_discount = true;
         }
@@ -171,21 +193,32 @@ pub async fn create_document(
     // Серийни номера: за продукти със S/N всяка редица изисква валиден сериен
     // номер (при продажба/фактура се маркира 'sold', при кредитно известие се
     // възстановява 'in_stock'; при планиращи документи само се записва).
-    let serial_products: std::collections::HashMap<String, (f64, Option<String>)> = query(
-        "SELECT id, track_serial, warranty_months, service_companies FROM product WHERE company_id = type::record($company_id)",
+    let prod_rows = query(
+        "SELECT id, track_serial, warranty_months, service_companies, unit_id.ubl_code AS unit_code FROM product WHERE company_id = type::record($company_id)",
         params!(company_id),
     )
     .await
-    .map_err(ServerFnError::new)?
-    .into_iter()
-    .filter(|r| r.get("track_serial").and_then(|v| v.as_bool()).unwrap_or(false))
-    .filter_map(|r| {
-        let id = r.get("id")?.as_str()?.to_string();
-        let wm = r.get("warranty_months").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let sc = r.get("service_companies").and_then(|v| v.as_str()).map(|s| s.to_string());
-        Some((id, (wm, sc)))
-    })
-    .collect();
+    .map_err(ServerFnError::new)?;
+    let mut serial_products: std::collections::HashMap<String, (f64, Option<String>)> =
+        std::collections::HashMap::new();
+    let mut product_unit_codes: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for r in prod_rows {
+        let Some(id) = r.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        let unit_code = r
+            .get("unit_code")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string());
+        product_unit_codes.insert(id.clone(), unit_code);
+        if r.get("track_serial").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let wm = r.get("warranty_months").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let sc = r.get("service_companies").and_then(|v| v.as_str()).map(|s| s.to_string());
+            serial_products.insert(id, (wm, sc));
+        }
+    }
     let needs_serial_rows = !is_planning
         && lines.iter().any(|l| serial_products.contains_key(&l.product_id));
     let mut serial_rows: std::collections::HashMap<(String, String), (String, f64, Option<String>)> =
@@ -381,7 +414,7 @@ pub async fn create_document(
             "NONE".to_string()
         };
         statements.push(format!(
-            "CREATE sale_line SET sale_id = $sale, product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, unit_price = $l{j}_price_eur, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name, serial = $l{j}_serial"
+            "CREATE sale_line SET sale_id = $sale, product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, unit_price = $l{j}_price_eur, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name, serial = $l{j}_serial, vat_exemption_code = $l{j}_vat_exemption_code, unit_code = $l{j}_unit_code"
         ));
         tx_params.push((format!("l{j}_name"), bind_ref(&l.name)));
         tx_params.push((format!("l{j}_qty"), bind_ref(&(sign * l.qty))));
@@ -394,6 +427,21 @@ pub async fn create_document(
         tx_params.push((format!("l{j}_total"), bind_ref(&(sign * line_total))));
         tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&coeff)));
         tx_params.push((format!("l{j}_unit_name"), bind_ref(&l.unit_name)));
+        let vat_exemption_code = if l.vat_rate == 0.0 {
+            l.vat_exemption_code
+                .as_deref()
+                .and_then(crate::ubl_standards::vat_exemption_reason)
+                .map(|r| r.code.to_string())
+        } else {
+            None
+        };
+        tx_params.push((format!("l{j}_vat_exemption_code"), bind_ref(&vat_exemption_code)));
+        let unit_code = if has_pid {
+            product_unit_codes.get(&l.product_id).cloned().flatten()
+        } else {
+            None
+        };
+        tx_params.push((format!("l{j}_unit_code"), bind_ref(&unit_code)));
         let (serial_val, serial_id, warranty_until, wm, sc) = &line_serial_info[j];
         tx_params.push((format!("l{j}_serial"), bind_ref(serial_val)));
         if let Some(sid) = serial_id {
@@ -531,6 +579,7 @@ pub async fn transform_document(
             vat_rate: l.vat_rate,
             unit_coeff: if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
             serial: l.serial.clone(),
+            vat_exemption_code: l.vat_exemption_code.clone(),
         })
         .collect();
 

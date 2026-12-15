@@ -264,6 +264,7 @@ pub fn Products() -> Element {
     let mut edit_id = use_signal(|| None::<String>);
     let mut search = use_signal(|| String::new());
     let mut filter_cat = use_signal(|| String::new());
+    let mut show_units_table = use_signal(|| false);
 
     let mut name = use_signal(|| String::new());
     let mut sku = use_signal(|| String::new());
@@ -356,7 +357,18 @@ pub fn Products() -> Element {
         _ => vec![],
     };
     let unit_options: Vec<(String, String)> = match &*units.read() {
-        Some(Ok(list)) => list.iter().map(|u| (u.id.clone().unwrap_or_default(), format!("{} ({})", u.name, u.short_name))).collect(),
+        Some(Ok(list)) => list.iter().map(|u| {
+            let code = u.ubl_code.clone().unwrap_or_else(|| crate::ubl_standards::map_unit_to_ubl(&u.short_name));
+            (u.id.clone().unwrap_or_default(), format!("{} ({}) · UBL {}", u.name, u.short_name, code))
+        }).collect(),
+        _ => vec![],
+    };
+
+    let unit_rows: Vec<(String, String, String)> = match &*units.read() {
+        Some(Ok(list)) => list.iter().map(|u| {
+            let code = u.ubl_code.clone().unwrap_or_else(|| crate::ubl_standards::map_unit_to_ubl(&u.short_name));
+            (u.name.clone(), u.short_name.clone(), code)
+        }).collect(),
         _ => vec![],
     };
 
@@ -391,7 +403,12 @@ pub fn Products() -> Element {
                         option { value: "{cid}", selected: filter_cat() == cid, "{cname}" }
                     }
                 }
-                div { style: "margin-left: auto;",
+                div { style: "margin-left: auto; display: flex; gap: 8px;",
+                    Button {
+                        text: "Таблица с мярките (UBL)".to_string(),
+                        variant: Some("secondary".to_string()),
+                        onclick: move |_| show_units_table.set(true)
+                    }
                     Button {
                         text: "+ Нов продукт".to_string(),
                         variant: Some("primary".to_string()),
@@ -582,6 +599,46 @@ pub fn Products() -> Element {
             div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
                 Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_form.set(false) }
                 Button { text: "Запази".to_string(), variant: Some("primary".to_string()), onclick: on_save }
+            }
+        }
+
+        Modal {
+            is_open: show_units_table(),
+            title: "Мерни единици и UBL/Peppol кодове".to_string(),
+            on_close: move |_| show_units_table.set(false),
+            div { style: "max-height: 70vh; overflow-y: auto;",
+                h4 { style: "margin: 0 0 8px;", "Мерни единици на фирмата" }
+                if unit_rows.is_empty() {
+                    p { style: "color: #7f8c8d;", "Няма зададени мерни единици." }
+                } else {
+                    table { class: "table",
+                        thead { tr { th { "Име" } th { "Съкращение" } th { "UBL / Peppol код" } } }
+                        tbody {
+                            for (uname, short, code) in unit_rows.iter() {
+                                tr { key: "{uname}",
+                                    td { "{uname}" }
+                                    td { "{short}" }
+                                    td { strong { "{code}" } }
+                                }
+                            }
+                        }
+                    }
+                }
+                h4 { style: "margin: 18px 0 8px;", "Стандартни кодове UN/ECE Rec 20 (Peppol)" }
+                table { class: "table",
+                    thead { tr { th { "Код" } th { "Описание" } } }
+                    tbody {
+                        for (code, label) in crate::ubl_standards::UBL_UNITS.iter() {
+                            tr { key: "{code}",
+                                td { strong { "{code}" } }
+                                td { "{label}" }
+                            }
+                        }
+                    }
+                }
+            }
+            div { style: "display: flex; justify-content: flex-end; margin-top: 16px;",
+                Button { text: "Затвори".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_units_table.set(false) }
             }
         }
     }

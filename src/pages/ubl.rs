@@ -221,33 +221,46 @@ pub fn build_ubl(data: &ReceiptData) -> String {
         }
     }
 
-    // Данъчни групи.
-    let mut rates: Vec<f64> = Vec::new();
+    // Данъчни групи: по ставка и (при 0%) основание за неначисляване.
+    let reason_of = |l: &SaleLine| -> Option<&'static crate::ubl_standards::VatExemptionReason> {
+        if l.vat_rate == 0.0 {
+            l.vat_exemption_code
+                .as_deref()
+                .and_then(crate::ubl_standards::vat_exemption_reason)
+        } else {
+            None
+        }
+    };
+    let mut groups: Vec<(f64, Option<String>)> = Vec::new();
     for l in &data.lines {
-        if !rates.iter().any(|r| *r == l.vat_rate) {
-            rates.push(l.vat_rate);
+        let code = reason_of(l).map(|r| r.code.to_string());
+        if !groups.iter().any(|(r, c)| *r == l.vat_rate && *c == code) {
+            groups.push((l.vat_rate, code));
         }
     }
     let vat_total: f64 = c(data.lines.iter().map(|l| l.vat_amount.abs()).sum::<f64>() * sign);
     x.push_str("  <cac:TaxTotal>\n");
     x.push_str(&format!(
-        "    <cbc:TaxAmount currencyID=\"EUR\">{:.2}</cbc:TaxAmount>\n",
+        "    <cbc:TaxAmount currencyID=\"{}\">{:.2}</cbc:TaxAmount>\n",
+        esc(cur),
         vat_total
     ));
-    for r in &rates {
-        let taxable: f64 = data
+    for (r, code) in &groups {
+        let reason = code
+            .as_deref()
+            .and_then(crate::ubl_standards::vat_exemption_reason);
+        let lines_in: Vec<&SaleLine> = data
             .lines
             .iter()
-            .filter(|l| l.vat_rate == *r)
-            .map(|l| (l.total - l.vat_amount).abs())
-            .sum();
-        let tax: f64 = data
-            .lines
-            .iter()
-            .filter(|l| l.vat_rate == *r)
-            .map(|l| l.vat_amount.abs())
-            .sum();
-        let cat = if *r > 0.0 { "S" } else { "Z" };
+            .filter(|l| {
+                l.vat_rate == *r && reason_of(l).map(|x| x.code) == code.as_deref()
+            })
+            .collect();
+        let taxable: f64 = lines_in.iter().map(|l| (l.total - l.vat_amount).abs()).sum();
+        let tax: f64 = lines_in.iter().map(|l| l.vat_amount.abs()).sum();
+        let cat = reason
+            .map(|x| x.ubl_category)
+            .unwrap_or(if *r > 0.0 { "S" } else { "Z" });
         x.push_str("    <cac:TaxSubtotal>\n");
         x.push_str(&format!(
             "      <cbc:TaxableAmount currencyID=\"{}\">{:.2}</cbc:TaxableAmount>\n",
@@ -262,6 +275,18 @@ pub fn build_ubl(data: &ReceiptData) -> String {
         x.push_str("      <cac:TaxCategory>\n");
         x.push_str(&format!("        <cbc:ID>{cat}</cbc:ID>\n"));
         x.push_str(&format!("        <cbc:Percent>{:.2}</cbc:Percent>\n", r));
+        if *r == 0.0 {
+            if let Some(rs) = reason {
+                x.push_str(&format!(
+                    "        <cbc:TaxExemptionReasonCode>{}</cbc:TaxExemptionReasonCode>\n",
+                    esc(rs.ubl_code)
+                ));
+                x.push_str(&format!(
+                    "        <cbc:TaxExemptionReason>{}</cbc:TaxExemptionReason>\n",
+                    esc(rs.legal_basis_en)
+                ));
+            }
+        }
         x.push_str("        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>\n");
         x.push_str("      </cac:TaxCategory>\n");
         x.push_str("    </cac:TaxSubtotal>\n");
@@ -295,23 +320,42 @@ pub fn build_ubl(data: &ReceiptData) -> String {
     x.push_str("  </cac:LegalMonetaryTotal>\n");
 
     for (i, l) in data.lines.iter().enumerate() {
-        x.push_str(&ubl_line(i + 1, l, cur, rate));
+        x.push_str(&ubl_line(i + 1, l, cur, rate, is_credit));
     }
 
     x.push_str(&format!("</{root}>\n"));
     x
 }
 
-fn ubl_line(i: usize, l: &SaleLine, cur: &str, rate: f64) -> String {
+fn ubl_line(i: usize, l: &SaleLine, cur: &str, rate: f64, is_credit: bool) -> String {
     let qty = l.qty.abs();
     let price = crate::models::round2(l.unit_price.abs() * rate);
     let line_total = crate::models::round2(l.total.abs() * rate);
-    let cat = if l.vat_rate > 0.0 { "S" } else { "Z" };
+    let reason = if l.vat_rate == 0.0 {
+        l.vat_exemption_code
+            .as_deref()
+            .and_then(crate::ubl_standards::vat_exemption_reason)
+    } else {
+        None
+    };
+    let cat = reason
+        .map(|r| r.ubl_category)
+        .unwrap_or(if l.vat_rate > 0.0 { "S" } else { "Z" });
+    let unit_code = l
+        .unit_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| crate::ubl_standards::map_unit_to_ubl(&l.unit_name));
+    let line_root = if is_credit { "CreditNoteLine" } else { "InvoiceLine" };
+    let qty_tag = if is_credit { "CreditedQuantity" } else { "InvoicedQuantity" };
     let mut x = String::new();
-    x.push_str("  <cac:InvoiceLine>\n");
+    x.push_str(&format!("  <cac:{line_root}>\n"));
     x.push_str(&format!("    <cbc:ID>{}</cbc:ID>\n", i));
     x.push_str(&format!(
-        "    <cbc:InvoicedQuantity unitCode=\"C62\">{:.3}</cbc:InvoicedQuantity>\n",
+        "    <cbc:{qty_tag} unitCode=\"{}\">{:.3}</cbc:{qty_tag}>\n",
+        esc(&unit_code),
         qty
     ));
     x.push_str(&format!(
@@ -324,6 +368,16 @@ fn ubl_line(i: usize, l: &SaleLine, cur: &str, rate: f64) -> String {
     x.push_str("      <cac:ClassifiedTaxCategory>\n");
     x.push_str(&format!("        <cbc:ID>{cat}</cbc:ID>\n"));
     x.push_str(&format!("        <cbc:Percent>{:.2}</cbc:Percent>\n", l.vat_rate));
+    if let Some(rs) = reason {
+        x.push_str(&format!(
+            "        <cbc:TaxExemptionReasonCode>{}</cbc:TaxExemptionReasonCode>\n",
+            esc(rs.ubl_code)
+        ));
+        x.push_str(&format!(
+            "        <cbc:TaxExemptionReason>{}</cbc:TaxExemptionReason>\n",
+            esc(rs.legal_basis_en)
+        ));
+    }
     x.push_str("        <cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme>\n");
     x.push_str("      </cac:ClassifiedTaxCategory>\n");
     x.push_str("    </cac:Item>\n");
@@ -332,7 +386,7 @@ fn ubl_line(i: usize, l: &SaleLine, cur: &str, rate: f64) -> String {
         esc(cur),
         price
     ));
-    x.push_str("  </cac:InvoiceLine>\n");
+    x.push_str(&format!("  </cac:{line_root}>\n"));
     x
 }
 

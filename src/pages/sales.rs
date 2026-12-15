@@ -169,9 +169,11 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
         let norm_mode = crate::pricing::normalize_mode(&line.discount_mode);
         let serial_val = line.serial.clone().filter(|s| !s.trim().is_empty());
         statements.push(format!(
-            "CREATE sale_line SET sale_id = $sale, product_id = {prod_sql}, product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net_amount, vat_amount = $l{j}_vat_amount, total = $l{j}_total, serial = $l{j}_serial"
+            "CREATE sale_line SET sale_id = $sale, product_id = {prod_sql}, product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net_amount, vat_amount = $l{j}_vat_amount, total = $l{j}_total, serial = $l{j}_serial, vat_exemption_code = $l{j}_vat_exemption_code, unit_code = $l{j}_unit_code"
         ));
         tx_params.push((format!("l{j}_serial"), bind_ref(&serial_val)));
+        tx_params.push((format!("l{j}_vat_exemption_code"), bind_ref(&line.vat_exemption_code)));
+        tx_params.push((format!("l{j}_unit_code"), bind_ref(&line.unit_code)));
         tx_params.push((format!("l{j}_product_name"), bind_ref(&line.product_name)));
         tx_params.push((format!("l{j}_qty"), bind_ref(&(-line.qty))));
         tx_params.push((format!("l{j}_unit_price"), bind_ref(&line.unit_price)));

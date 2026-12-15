@@ -162,6 +162,8 @@ pub struct Company {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub manager_name: Option<String>,
+    /// МОЛ (материално отговорно лице) — за фактурите.
+    pub mol: Option<String>,
     pub is_active: bool,
 }
 
@@ -239,6 +241,8 @@ pub struct Unit {
     pub company_id: String,
     pub name: String,
     pub short_name: String,
+    /// Код по UN/ECE Rec 20 за UBL/Peppol `unitCode` (напр. C62, KGM, LTR).
+    pub ubl_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -289,6 +293,8 @@ pub struct Customer {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub address: Option<String>,
+    /// МОЛ / лице за контакт (за фактурите).
+    pub mol: Option<String>,
     pub is_active: bool,
     /// Индивидуален ценов лист (има приоритет пред груповия).
     pub price_list_id: Option<String>,
@@ -524,6 +530,10 @@ pub struct SaleLine {
     pub unit_name: String,
     /// Сериен номер на реда (за продукти със S/N).
     pub serial: Option<String>,
+    /// Основание за 0% ДДС (код VATEX-EU-... от `ubl_standards`).
+    pub vat_exemption_code: Option<String>,
+    /// UBL/Peppol код на мерната единица (UN/ECE Rec 20).
+    pub unit_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -650,6 +660,9 @@ pub struct DocLineInput {
     /// Сериен номер на реда (за продукти със S/N; количество 1).
     #[serde(default)]
     pub serial: Option<String>,
+    /// Основание за 0% ДДС (код VATEX-EU-...; задължително при 0%).
+    #[serde(default)]
+    pub vat_exemption_code: Option<String>,
 }
 
 /// Документ с непокрито салдо (за страницата „Разплащания“).

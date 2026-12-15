@@ -49,6 +49,7 @@ async fn save_company(
     phone: Option<String>,
     email: Option<String>,
     manager_name: Option<String>,
+    mol: Option<String>,
 ) -> Result<(), ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
@@ -69,7 +70,7 @@ async fn save_company(
         Some(id) => {
             require_permission(&user_id, &id, "companies.manage").await?;
             query(
-                "UPDATE type::record($id) SET name = $name, eik = $eik, vat_number = $vat_number, address = $address, city = $city, phone = $phone, email = $email, manager_name = $manager_name, is_active = true",
+                "UPDATE type::record($id) SET name = $name, eik = $eik, vat_number = $vat_number, address = $address, city = $city, phone = $phone, email = $email, manager_name = $manager_name, mol = $mol, is_active = true",
                 params! {
                     "id" => id,
                     "name" => name,
@@ -80,6 +81,7 @@ async fn save_company(
                     "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
                     "email" => email.clone().filter(|s| !s.trim().is_empty()),
                     "manager_name" => manager_name.clone().filter(|s| !s.trim().is_empty()),
+                    "mol" => mol.clone().filter(|s| !s.trim().is_empty()),
                 },
             )
             .await
@@ -90,7 +92,7 @@ async fn save_company(
             // New tenant: create the company, a full-permission manager role,
             // and the creator's membership.
             let created = query(
-                "CREATE company SET name = $name, eik = $eik, vat_number = $vat_number, address = $address, city = $city, phone = $phone, email = $email, manager_name = $manager_name, is_active = true RETURN AFTER",
+                "CREATE company SET name = $name, eik = $eik, vat_number = $vat_number, address = $address, city = $city, phone = $phone, email = $email, manager_name = $manager_name, mol = $mol, is_active = true RETURN AFTER",
                 params! {
                     "name" => name,
                     "eik" => eik,
@@ -100,6 +102,7 @@ async fn save_company(
                     "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
                     "email" => email.clone().filter(|s| !s.trim().is_empty()),
                     "manager_name" => manager_name.clone().filter(|s| !s.trim().is_empty()),
+                    "mol" => mol.clone().filter(|s| !s.trim().is_empty()),
                 },
             )
             .await
@@ -178,6 +181,7 @@ pub fn Companies() -> Element {
     let mut phone = use_signal(|| String::new());
     let mut email = use_signal(|| String::new());
     let mut manager_name = use_signal(|| String::new());
+    let mut mol = use_signal(|| String::new());
 
     let user_id = crate::auth::sess_token();
     let is_super = CURRENT_USER.read().as_ref().map(|u| u.is_super_admin).unwrap_or(false);
@@ -199,6 +203,7 @@ pub fn Companies() -> Element {
         phone.set(String::new());
         email.set(String::new());
         manager_name.set(String::new());
+        mol.set(String::new());
         error.set(None);
         show_form.set(true);
     };
@@ -208,13 +213,13 @@ pub fn Companies() -> Element {
         let uid = save_user.clone();
         let id = edit_id();
         let f = (
-            name(), eik(), vat_number(), address(), city(), phone(), email(), manager_name(),
+            name(), eik(), vat_number(), address(), city(), phone(), email(), manager_name(), mol(),
         );
         saving.set(true);
         error.set(None);
         spawn(async move {
             let opt = |s: String| if s.trim().is_empty() { None } else { Some(s) };
-            let res = save_company(uid, id, f.0, f.1, opt(f.2), opt(f.3), opt(f.4), opt(f.5), opt(f.6), opt(f.7)).await;
+            let res = save_company(uid, id, f.0, f.1, opt(f.2), opt(f.3), opt(f.4), opt(f.5), opt(f.6), opt(f.7), opt(f.8)).await;
             saving.set(false);
             match res {
                 Ok(()) => {
@@ -300,6 +305,7 @@ pub fn Companies() -> Element {
                                                                 phone.set(c_edit.phone.clone().unwrap_or_default());
                                                                 email.set(c_edit.email.clone().unwrap_or_default());
                                                                 manager_name.set(c_edit.manager_name.clone().unwrap_or_default());
+                                                                mol.set(c_edit.mol.clone().unwrap_or_default());
                                                                 error.set(None);
                                                                 show_form.set(true);
                                                             }
@@ -349,6 +355,7 @@ pub fn Companies() -> Element {
                 TextInput { label: "Телефон".to_string(), value: phone }
                 TextInput { label: "Имейл".to_string(), value: email }
                 TextInput { label: "Управител".to_string(), value: manager_name }
+                TextInput { label: "МОЛ (материално отговорно лице)".to_string(), value: mol }
             }
             div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
                 Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_form.set(false) }

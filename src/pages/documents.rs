@@ -2,6 +2,7 @@ use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::{SelectInput, TextInput};
 use crate::models::{DocLineInput, Product, VAT_RATES};
+use crate::ubl_standards::VAT_EXEMPTION_REASONS;
 use crate::pages::bank_accounts::fetch_bank_accounts;
 use crate::pages::customers::fetch_customers;
 use crate::pages::document_api::{create_document, delete_document, fetch_documents, transform_document};
@@ -213,6 +214,7 @@ pub fn Documents() -> Element {
             vat_rate: p.vat_rate,
             unit_coeff: 1.0,
             serial: None,
+            vat_exemption_code: None,
         });
         lines.set(list);
     };
@@ -546,6 +548,7 @@ pub fn Documents() -> Element {
                                     vat_rate: 20.0,
                                     unit_coeff: 1.0,
                                     serial: None,
+                                    vat_exemption_code: None,
                                 });
                                 lines.set(list);
                             },
@@ -603,7 +606,7 @@ pub fn Documents() -> Element {
                 } else {
                     table { class: "table",
                         thead { tr {
-                            th { "Продукт" } th { "Колич." } th { "Сериен №" } th { "Цена" } th { "Отстъпка %" } th { "ДДС" } th { "Сума" } th { "" }
+                            th { "Продукт" } th { "Колич." } th { "Сериен №" } th { "Цена" } th { "Отстъпка %" } th { "ДДС" } th { "Основание за 0% ДДС" } th { "Сума" } th { "" }
                         } }
                         tbody {
                             for (idx, l) in lines().iter().enumerate() {
@@ -707,12 +710,42 @@ pub fn Documents() -> Element {
                                                     onchange: move |e| {
                                                         let v = e.value().parse::<f64>().unwrap_or(20.0);
                                                         let mut list = lines();
-                                                        if let Some(x) = list.get_mut(idx) { x.vat_rate = v; }
+                                                        if let Some(x) = list.get_mut(idx) {
+                                                            x.vat_rate = v;
+                                                            if v != 0.0 { x.vat_exemption_code = None; }
+                                                        }
                                                         lines.set(list);
                                                     },
                                                     for (r, _) in VAT_RATES {
                                                         option { value: "{r}", selected: l.vat_rate == *r, "{r}%" }
                                                     }
+                                                }
+                                            }
+                                            td {
+                                                if l.vat_rate == 0.0 {
+                                                    select {
+                                                        class: "form-input",
+                                                        style: "min-width: 240px;",
+                                                        value: "{l.vat_exemption_code.clone().unwrap_or_default()}",
+                                                        onchange: move |e| {
+                                                            let v = e.value();
+                                                            let mut list = lines();
+                                                            if let Some(x) = list.get_mut(idx) {
+                                                                x.vat_exemption_code = if v.is_empty() { None } else { Some(v) };
+                                                            }
+                                                            lines.set(list);
+                                                        },
+                                                        option { value: "", selected: l.vat_exemption_code.is_none(), "Изберете основание..." }
+                                                        for reason in VAT_EXEMPTION_REASONS.iter() {
+                                                            option {
+                                                                value: "{reason.code}",
+                                                                selected: l.vat_exemption_code.as_deref() == Some(reason.code),
+                                                                "{reason.code} — {reason.name_bg} ({reason.legal_basis_bg})"
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    span { style: "color: #b0bec5;", "—" }
                                                 }
                                             }
                                             td { "{lsum:.2}" }

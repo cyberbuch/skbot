@@ -33,6 +33,7 @@ async fn save_customer(
     phone: Option<String>,
     email: Option<String>,
     address: Option<String>,
+    mol: Option<String>,
     group_id: Option<String>,
     price_list_id: Option<String>,
     discount_pct: f64,
@@ -66,7 +67,7 @@ async fn save_customer(
     };
     let discount_mode = crate::pricing::normalize_mode(&discount_mode);
     let fields = format!(
-        "company_id = type::record($company_id), name = $name, eik = $eik, vat_number = $vat_number, phone = $phone, email = $email, address = $address, {}, {}, discount_pct = $discount_pct, discount_mode = $discount_mode, is_active = true",
+        "company_id = type::record($company_id), name = $name, eik = $eik, vat_number = $vat_number, phone = $phone, email = $email, address = $address, mol = $mol, {}, {}, discount_pct = $discount_pct, discount_mode = $discount_mode, is_active = true",
         group_part, list_part
     );
     let (sql, binds) = match id {
@@ -83,6 +84,7 @@ async fn save_customer(
                 "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
                 "email" => email.clone().filter(|s| !s.trim().is_empty()),
                 "address" => address.clone().filter(|s| !s.trim().is_empty()),
+                "mol" => mol.clone().filter(|s| !s.trim().is_empty()),
                 "discount_pct" => discount_pct,
                 "discount_mode" => discount_mode,
             },
@@ -99,6 +101,7 @@ async fn save_customer(
                 "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
                 "email" => email.clone().filter(|s| !s.trim().is_empty()),
                 "address" => address.clone().filter(|s| !s.trim().is_empty()),
+                "mol" => mol.clone().filter(|s| !s.trim().is_empty()),
                 "discount_pct" => discount_pct,
                 "discount_mode" => discount_mode,
             },
@@ -122,6 +125,7 @@ pub fn Customers() -> Element {
     let mut phone = use_signal(|| String::new());
     let mut email = use_signal(|| String::new());
     let mut address = use_signal(|| String::new());
+    let mut mol = use_signal(|| String::new());
     let mut group_id = use_signal(|| String::new());
     let mut price_list_id = use_signal(|| String::new());
     let mut discount_pct = use_signal(|| "0".to_string());
@@ -186,12 +190,12 @@ pub fn Customers() -> Element {
         let uid = save_user.clone();
         let cid = save_company.clone();
         let id = edit_id();
-        let f = (name(), eik(), vat_number(), phone(), email(), address(), group_id(), price_list_id(), discount_pct(), discount_mode());
+        let f = (name(), eik(), vat_number(), phone(), email(), address(), mol(), group_id(), price_list_id(), discount_pct(), discount_mode());
         error.set(None);
         spawn(async move {
             let opt = |s: String| if s.trim().is_empty() { None } else { Some(s) };
-            let dp = f.8.replace(',', ".").parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0);
-            match save_customer(uid, cid, id, f.0, opt(f.1), opt(f.2), opt(f.3), opt(f.4), opt(f.5), opt(f.6), opt(f.7), dp, f.9).await {
+            let dp = f.9.replace(',', ".").parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0);
+            match save_customer(uid, cid, id, f.0, opt(f.1), opt(f.2), opt(f.3), opt(f.4), opt(f.5), opt(f.6), opt(f.7), opt(f.8), dp, f.10).await {
                 Ok(()) => { show_form.set(false); tick += 1; }
                 Err(e) => error.set(Some(e.to_string())),
             }
@@ -226,7 +230,7 @@ pub fn Customers() -> Element {
                         onclick: move |_| {
                             edit_id.set(None);
                             name.set(String::new()); eik.set(String::new()); vat_number.set(String::new());
-                            phone.set(String::new()); email.set(String::new()); address.set(String::new());
+                            phone.set(String::new()); email.set(String::new()); address.set(String::new()); mol.set(String::new());
                             group_id.set(String::new()); price_list_id.set(String::new());
                             discount_pct.set("0".to_string());
                             discount_mode.set("pct".to_string());
@@ -290,6 +294,7 @@ pub fn Customers() -> Element {
                                                                 phone.set(c_edit.phone.clone().unwrap_or_default());
                                                                 email.set(c_edit.email.clone().unwrap_or_default());
                                                                 address.set(c_edit.address.clone().unwrap_or_default());
+                                                                mol.set(c_edit.mol.clone().unwrap_or_default());
                                                                 group_id.set(c_edit.group_id.clone().unwrap_or_default());
                                                                 price_list_id.set(c_edit.price_list_id.clone().unwrap_or_default());
                                                                 discount_pct.set(format!("{}", c_edit.discount_pct));
@@ -329,6 +334,7 @@ pub fn Customers() -> Element {
                 TextInput { label: "Имейл".to_string(), value: email }
             }
             TextInput { label: "Адрес".to_string(), value: address }
+            TextInput { label: "МОЛ / лице за контакт".to_string(), value: mol }
             SelectInput { label: "Група клиенти".to_string(), value: group_id, options: group_options }
             SelectInput { label: "Индивидуален ценов лист (приоритет пред груповия)".to_string(), value: price_list_id, options: price_list_options }
             TextInput { label: "Търговска отстъпка ТО %".to_string(), value: discount_pct, input_type: Some("number".to_string()), placeholder: Some("0".to_string()) }

@@ -491,5 +491,5 @@ input[type="number"] {
 
 /* Invoice A4 printing */
 @media print {
-    .invoice-a4 { border: none !important; max-width: none !important; padding: 0 !important; }
+    .invoice-a4 { border: none !important; max-width: none !important; padding: 0 !important; margin: 0 !important; }
 }

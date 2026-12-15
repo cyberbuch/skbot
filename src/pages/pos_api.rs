@@ -372,21 +372,31 @@ pub async fn complete_sale(
     }
 
     // Серийни номера: продуктите със S/N изискват точно един наличен сериен номер на ред.
-    let product_serial_info: std::collections::HashMap<String, (bool, f64, Option<String>)> = query(
-        "SELECT id, track_serial, warranty_months, service_companies FROM product WHERE company_id = type::record($company_id)",
+    let prod_rows = query(
+        "SELECT id, track_serial, warranty_months, service_companies, unit_id.ubl_code AS unit_code FROM product WHERE company_id = type::record($company_id)",
         params!(company_id),
     )
     .await
-    .map_err(ServerFnError::new)?
-    .into_iter()
-    .filter_map(|r| {
-        let id = r.get("id")?.as_str()?.to_string();
+    .map_err(ServerFnError::new)?;
+    let mut product_serial_info: std::collections::HashMap<String, (bool, f64, Option<String>)> =
+        std::collections::HashMap::new();
+    let mut product_unit_codes: std::collections::HashMap<String, Option<String>> =
+        std::collections::HashMap::new();
+    for r in prod_rows {
+        let Some(id) = r.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) else {
+            continue;
+        };
+        let unit_code = r
+            .get("unit_code")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string());
+        product_unit_codes.insert(id.clone(), unit_code);
         let ts = r.get("track_serial").and_then(|v| v.as_bool()).unwrap_or(false);
         let wm = r.get("warranty_months").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let sc = r.get("service_companies").and_then(|v| v.as_str()).map(|s| s.to_string());
-        Some((id, (ts, wm, sc)))
-    })
-    .collect();
+        product_serial_info.insert(id, (ts, wm, sc));
+    }
     let any_serial = lines
         .iter()
         .any(|l| product_serial_info.get(&l.product_id).map(|p| p.0).unwrap_or(false));
@@ -539,7 +549,7 @@ pub async fn complete_sale(
         let line_total = crate::pricing::line_total(gross, *eff, &line.discount_mode);
         let (net, vat) = vat_split(line_total, line.vat_rate);
         statements.push(format!(
-            "CREATE sale_line SET sale_id = $sale, product_id = type::record($l{j}_product_id), product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name, serial = $l{j}_serial"
+            "CREATE sale_line SET sale_id = $sale, product_id = type::record($l{j}_product_id), product_name = $l{j}_product_name, qty = $l{j}_qty, unit_price = $l{j}_unit_price, discount_pct = $l{j}_discount_pct, discount_mode = $l{j}_discount_mode, vat_rate = $l{j}_vat_rate, net_amount = $l{j}_net, vat_amount = $l{j}_vat, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, unit_name = $l{j}_unit_name, serial = $l{j}_serial, unit_code = $l{j}_unit_code"
         ));
         tx_params.push((format!("l{j}_product_id"), bind_ref(&line.product_id)));
         tx_params.push((format!("l{j}_product_name"), bind_ref(&line.name)));
@@ -555,6 +565,8 @@ pub async fn complete_sale(
         tx_params.push((format!("l{j}_unit_name"), bind_ref(&line.unit_name)));
         let serial_opt: Option<String> = line_serial_info[j].as_ref().map(|x| x.0.clone());
         tx_params.push((format!("l{j}_serial"), bind_ref(&serial_opt)));
+        let unit_code = product_unit_codes.get(&line.product_id).cloned().flatten();
+        tx_params.push((format!("l{j}_unit_code"), bind_ref(&unit_code)));
         if let Some((_, serial_id, warranty_until, months, service_company)) = &line_serial_info[j] {
             statements.push(format!(
                 "UPDATE serial SET status = 'sold', sale_id = $sale, sold_at = time::now(), warranty_until = $l{j}_warranty_until, warranty_months = $l{j}_warranty_months, service_company = $l{j}_service_company WHERE id = type::record($l{j}_serial_id)"

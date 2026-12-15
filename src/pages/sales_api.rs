@@ -122,6 +122,15 @@ pub async fn update_sale(
     )
     .await
     .map_err(ServerFnError::new)?;
+    let mut old_extra: std::collections::HashMap<String, (Option<String>, Option<String>)> =
+        std::collections::HashMap::new();
+    for l in &old_lines {
+        if let Some(pid) = l.product_id.as_deref().filter(|p| !p.is_empty()) {
+            old_extra
+                .entry(pid.to_string())
+                .or_insert((l.vat_exemption_code.clone(), l.unit_code.clone()));
+        }
+    }
     if old_lines.iter().any(|l| l.serial.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false))
         || lines.iter().any(|l| !l.serials.is_empty())
     {
@@ -232,7 +241,7 @@ pub async fn update_sale(
             format!("type::record($n{n}_product_id)")
         };
         statements.push(format!(
-            "CREATE sale_line SET sale_id = type::record($sale_id), product_id = {pid_part}, product_name = $n{n}_product_name, qty = $n{n}_qty, unit_price = $n{n}_unit_price, discount_pct = $n{n}_discount_pct, discount_mode = $n{n}_discount_mode, vat_rate = $n{n}_vat_rate, net_amount = $n{n}_net, vat_amount = $n{n}_vat, total = $n{n}_total, unit_coeff = $n{n}_unit_coeff, unit_name = $n{n}_unit_name"
+            "CREATE sale_line SET sale_id = type::record($sale_id), product_id = {pid_part}, product_name = $n{n}_product_name, qty = $n{n}_qty, unit_price = $n{n}_unit_price, discount_pct = $n{n}_discount_pct, discount_mode = $n{n}_discount_mode, vat_rate = $n{n}_vat_rate, net_amount = $n{n}_net, vat_amount = $n{n}_vat, total = $n{n}_total, unit_coeff = $n{n}_unit_coeff, unit_name = $n{n}_unit_name, vat_exemption_code = $n{n}_vat_exemption_code, unit_code = $n{n}_unit_code"
         ));
         tx_params.push((format!("n{n}_product_name"), bind_ref(&line.name)));
         tx_params.push((format!("n{n}_qty"), bind_ref(&line.qty)));
@@ -245,6 +254,13 @@ pub async fn update_sale(
         tx_params.push((format!("n{n}_total"), bind_ref(&line_total)));
         tx_params.push((format!("n{n}_unit_coeff"), bind_ref(&(if line.unit_coeff > 0.0 { line.unit_coeff } else { 1.0 }))));
         tx_params.push((format!("n{n}_unit_name"), bind_ref(&line.unit_name)));
+        let (old_vat_code, old_unit_code) = old_extra
+            .get(&line.product_id)
+            .cloned()
+            .unwrap_or((None, None));
+        let vat_code = if line.vat_rate == 0.0 { old_vat_code } else { None };
+        tx_params.push((format!("n{n}_vat_exemption_code"), bind_ref(&vat_code)));
+        tx_params.push((format!("n{n}_unit_code"), bind_ref(&old_unit_code)));
     }
 
     let paid = original.paid_total;
@@ -460,6 +476,8 @@ pub async fn merge_sales_into_invoice(
                 if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
                 l.unit_name.clone(),
                 l.product_name.clone(),
+                l.vat_exemption_code.clone(),
+                l.unit_code.clone(),
             );
             if let Some(a) = agg.iter_mut().find(|a| {
                 (
@@ -471,6 +489,8 @@ pub async fn merge_sales_into_invoice(
                     if a.unit_coeff > 0.0 { a.unit_coeff } else { 1.0 },
                     a.unit_name.clone(),
                     a.product_name.clone(),
+                    a.vat_exemption_code.clone(),
+                    a.unit_code.clone(),
                 ) == key
             }) {
                 a.qty = round2(a.qty + l.qty);
@@ -543,7 +563,7 @@ pub async fn merge_sales_into_invoice(
         };
         let unit_coeff = if a.unit_coeff > 0.0 { a.unit_coeff } else { 1.0 };
         statements.push(format!(
-            "CREATE sale_line SET sale_id = $sale, product_id = {pid_part}, product_name = $a{j}_product_name, qty = $a{j}_qty, unit_price = $a{j}_unit_price, discount_pct = $a{j}_discount_pct, discount_mode = $a{j}_discount_mode, vat_rate = $a{j}_vat_rate, net_amount = $a{j}_net, vat_amount = $a{j}_vat, total = $a{j}_total, unit_coeff = $a{j}_unit_coeff, unit_name = $a{j}_unit_name"
+            "CREATE sale_line SET sale_id = $sale, product_id = {pid_part}, product_name = $a{j}_product_name, qty = $a{j}_qty, unit_price = $a{j}_unit_price, discount_pct = $a{j}_discount_pct, discount_mode = $a{j}_discount_mode, vat_rate = $a{j}_vat_rate, net_amount = $a{j}_net, vat_amount = $a{j}_vat, total = $a{j}_total, unit_coeff = $a{j}_unit_coeff, unit_name = $a{j}_unit_name, vat_exemption_code = $a{j}_vat_exemption_code, unit_code = $a{j}_unit_code"
         ));
         tx_params.push((format!("a{j}_product_name"), bind_ref(&a.product_name)));
         tx_params.push((format!("a{j}_qty"), bind_ref(&a.qty)));
@@ -556,6 +576,8 @@ pub async fn merge_sales_into_invoice(
         tx_params.push((format!("a{j}_total"), bind_ref(&a.total)));
         tx_params.push((format!("a{j}_unit_coeff"), bind_ref(&unit_coeff)));
         tx_params.push((format!("a{j}_unit_name"), bind_ref(&a.unit_name)));
+        tx_params.push((format!("a{j}_vat_exemption_code"), bind_ref(&a.vat_exemption_code)));
+        tx_params.push((format!("a{j}_unit_code"), bind_ref(&a.unit_code)));
     }
     for (m, id) in ids.iter().enumerate() {
         tx_params.push((format!("m{m}_id"), bind_ref(id)));

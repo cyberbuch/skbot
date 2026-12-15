@@ -19,7 +19,8 @@ License: **BSD-3-Clause** — see [LICENSE](LICENSE).
   & permissions. Hierarchy: company → group → shop → register → shift.
 - **Sessions & audit**: server-side sessions (30-day sliding TTL, revocable),
   bcrypt password hashes, audit journal page (`/audit`).
-- **Catalog**: categories, units, products (barcode, VAT, gross prices),
+- **Catalog**: categories, units (with UN/ECE Rec 20 UBL/Peppol unit codes),
+  products (barcode, VAT, gross prices),
   customers, suppliers. **Price lists**: multiple named lists per company, one
   default for the POS, assignable to a customer group or an individual
   customer; per-list prices and customer groups. **Price rules**: combinable
@@ -43,7 +44,12 @@ License: **BSD-3-Clause** — see [LICENSE](LICENSE).
 - **Documents**: manual issue of sales, invoices, credit/debit notes (not only
   from the POS), **proforma** (draft — no stock movement, not a tax document,
   copyable to an invoice), per-document **currency + exchange rate** and **tax
-  event date (VAT date)**.
+  event date (VAT date)**. Invoices show supplier and customer **МОЛ**
+  (responsible person / contact) together with the cashier/user under
+  „Съставил“ and can be printed as **Оригинал**, **Копие** or both. Lines
+  with 0% VAT require a Bulgarian VAT Act exemption reason (VATEX-EU codes
+  with UBL category/exemption code), printed on the invoice and exported in
+  UBL XML together with Peppol unit codes.
 - **Bank accounts**: several per company (IBAN/BIC, one default), chosen for
   bank payments; shown on the A4 invoice.
 - **UBL XML**: invoice/credit-note export (OASIS UBL 2.1 / Peppol BIS) for
