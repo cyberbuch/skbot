@@ -94,7 +94,7 @@ fn last_sunday(year: i64, month: u32) -> i64 {
     last - weekday
 }
 
-fn days_in_month(y: i64, m: u32) -> u32 {
+pub fn days_in_month(y: i64, m: u32) -> u32 {
     match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -114,6 +114,17 @@ pub fn add_months_to_date(date: &str, months: i64) -> String {
     let nm = (total.rem_euclid(12) + 1) as u32;
     let nd = d.min(days_in_month(ny, nm));
     format!("{:04}-{:02}-{:02}", ny, nm, nd)
+}
+
+/// Добавя дни към дата YYYY-MM-DD.
+pub fn add_days_to_date(date: &str, days: i64) -> String {
+    let parts: Vec<i64> = date.split('-').filter_map(|p| p.parse().ok()).collect();
+    if parts.len() != 3 {
+        return date.to_string();
+    }
+    let z = days_from_civil(parts[0], parts[1] as u32, parts[2] as u32) + days;
+    let (y, m, d) = civil_from_days(z);
+    format!("{:04}-{:02}-{:02}", y, m, d)
 }
 
 /// Днешната дата в Европа/София (YYYY-MM-DD), независимо от часовника на сървъра.
@@ -643,6 +654,56 @@ pub struct BankAccount {
     pub is_active: bool,
 }
 
+/// Банкова транзакция от импортирано извлечение.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct BankTransaction {
+    pub id: Option<String>,
+    pub company_id: String,
+    pub bank_account_id: String,
+    pub bank_account_name: Option<String>,
+    /// YYYY-MM-DD
+    pub date: String,
+    /// Положителна абсолютна сума.
+    pub amount: f64,
+    /// "in" (постъпление) или "out" (плащане)
+    pub direction: String,
+    pub currency: String,
+    pub description: Option<String>,
+    pub contra_name: Option<String>,
+    pub contra_account: Option<String>,
+    pub reference: Option<String>,
+    pub transaction_type: Option<String>,
+    pub import_source: Option<String>,
+    pub source_file: Option<String>,
+    pub external_id: Option<String>,
+    /// "pending" | "matched" | "ignored"
+    pub status: String,
+    /// "sale" | "purchase"
+    pub matched_kind: Option<String>,
+    pub matched_id: Option<String>,
+    pub matched_payment_id: Option<String>,
+    pub matched_label: Option<String>,
+    pub note: Option<String>,
+    pub created_at: Option<String>,
+}
+
+/// Портфейл (общо наименование за банкова сметка или каса).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Wallet {
+    pub id: String,
+    /// "bank" | "cash"
+    pub kind: String,
+    pub name: String,
+    pub detail: String,
+    pub currency: String,
+    pub is_active: bool,
+    pub is_default: bool,
+    pub shop_id: Option<String>,
+    pub bank_account_id: Option<String>,
+}
+
 /// Ред в ръчно създаден документ (цените са във валутата на документа).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DocLineInput {
@@ -837,6 +898,18 @@ pub struct ReceiptData {
     pub customer: Option<Customer>,
     pub receipt_header: Option<String>,
     pub receipt_footer: Option<String>,
+}
+
+/// Валутен курс от ЕЦБ: 1 EUR = rate от валутата `currency_code` на дата `date`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct CurrencyRate {
+    pub id: Option<String>,
+    pub company_id: String,
+    pub currency_code: String,
+    pub date: String,
+    pub rate: f64,
+    pub created_at: Option<String>,
 }
 
 /// Result of an online VIES VAT number check.
@@ -1060,6 +1133,9 @@ pub struct Purchase {
     /// Платено до момента (по доставка).
     pub paid_total: f64,
     pub note: Option<String>,
+    /// Валута на документа (EUR по подразбиране) и курс (единици валута за 1 EUR).
+    pub currency: String,
+    pub currency_rate: f64,
     pub user_id: Option<String>,
     pub created_at: Option<String>,
     pub received_at: Option<String>,

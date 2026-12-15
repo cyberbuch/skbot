@@ -1,8 +1,10 @@
 pub mod ai_scan;
 pub mod audit;
 pub mod bank_accounts;
+pub mod bank_transactions;
 pub mod categories;
 pub mod companies;
+pub mod currencies;
 pub mod customers;
 pub mod dashboard;
 pub mod document_api;
@@ -39,3 +41,4 @@ pub mod ubl;
 pub mod units;
 pub mod users;
 pub mod vat_reports;
+pub mod wallets;

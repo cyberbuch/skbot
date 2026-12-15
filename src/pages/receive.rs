@@ -27,6 +27,9 @@ pub fn Receive() -> Element {
     let mut supplier_id = use_signal(|| String::new());
     let mut invoice_number = use_signal(|| String::new());
     let mut date = use_signal(|| String::new());
+    let mut currency = use_signal(|| "EUR".to_string());
+    let mut currency_rate = use_signal(|| "1".to_string());
+    let mut rate_note = use_signal(|| None::<String>);
     let mut note = use_signal(|| String::new());
     let mut date_set = use_signal(|| false);
 
@@ -56,6 +59,36 @@ pub fn Receive() -> Element {
             }
         }
         date_set.set(true);
+    });
+
+    let ecb_user = user_id.clone();
+    let ecb_company = company_id.clone();
+    use_effect(move || {
+        let cur = currency();
+        let d = date();
+        let uid = ecb_user.clone();
+        let cid = ecb_company.clone();
+        if cid.is_empty() {
+            return;
+        }
+        if cur.is_empty() || cur == "EUR" {
+            currency_rate.set("1".to_string());
+            rate_note.set(Some("ЕЦБ: базова валута EUR (курс 1)".to_string()));
+            return;
+        }
+        spawn(async move {
+            match crate::pages::currencies::get_ecb_rate(uid, cid, cur.clone(), d.clone()).await {
+                Ok(Some((r, used))) => {
+                    currency_rate.set(format!("{:.4}", r));
+                    rate_note.set(Some(format!("ЕЦБ: 1 EUR = {:.4} {} (курс от {})", r, cur, used)));
+                }
+                Ok(None) => rate_note.set(Some(format!(
+                    "Няма курс от ЕЦБ за {} — изтеглете курсове или въведете ръчно.",
+                    cur
+                ))),
+                Err(e) => rate_note.set(Some(format!("Курс от ЕЦБ: {}", e))),
+            }
+        });
     });
 
     let s_user = user_id.clone();
@@ -268,6 +301,8 @@ pub fn Receive() -> Element {
         let d = date();
         let n = note();
         let ls = lines();
+        let cur = currency();
+        let rate = currency_rate().replace(',', ".").parse::<f64>().unwrap_or(0.0);
         saving.set(true);
         error.set(None);
         notice.set(None);
@@ -275,7 +310,7 @@ pub fn Receive() -> Element {
             let sup = if sup.is_empty() { None } else { Some(sup) };
             let inv = if inv.trim().is_empty() { None } else { Some(inv) };
             let n = if n.trim().is_empty() { None } else { Some(n) };
-            match save_purchase(uid.clone(), cid.clone(), sid, sup, inv, d, n, ls, "purchase".to_string()).await {
+            match save_purchase(uid.clone(), cid.clone(), sid, sup, inv, d, n, ls, "purchase".to_string(), cur, rate).await {
                 Ok(id) => {
                     if receive_now {
                         match fetch_serial_lines(uid.clone(), cid.clone(), id.clone()).await {
@@ -393,6 +428,30 @@ pub fn Receive() -> Element {
                         label { class: "form-label", "Дата" }
                         input { class: "form-input", r#type: "date", value: "{date}", oninput: move |e| date.set(e.value()) }
                     }
+                    div { class: "form-group",
+                        label { class: "form-label", "Валута" }
+                        select {
+                            class: "form-input",
+                            value: "{currency}",
+                            onchange: move |e| currency.set(e.value()),
+                            for code in crate::pages::currencies::CURRENCY_CODES.iter() {
+                                option { value: "{code}", selected: currency() == *code, "{code}" }
+                            }
+                        }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Курс (валута за 1 EUR)" }
+                        input {
+                            class: "form-input",
+                            r#type: "number",
+                            step: "0.0001",
+                            value: "{currency_rate}",
+                            oninput: move |e| currency_rate.set(e.value()),
+                        }
+                    }
+                }
+                if let Some(note) = rate_note() {
+                    p { style: "font-size: 11px; color: #7f8c8d; margin: -4px 0 8px;", "{note}" }
                 }
             }
 
@@ -493,13 +552,13 @@ pub fn Receive() -> Element {
                 }
                 div { style: "margin-top: 12px; padding-top: 10px; border-top: 2px solid #f0f2f5; font-size: 14px;",
                     div { style: "display: flex; justify-content: space-between;",
-                        span { "Стойност (без ДДС)" } strong { "{net_total:.2} €" }
+                        span { "Стойност (без ДДС)" } strong { "{net_total:.2} {currency}" }
                     }
                     div { style: "display: flex; justify-content: space-between;",
-                        span { "ДДС" } strong { "{vat_total:.2} €" }
+                        span { "ДДС" } strong { "{vat_total:.2} {currency}" }
                     }
                     div { style: "display: flex; justify-content: space-between; font-size: 18px; margin-top: 4px;",
-                        span { strong { "ОБЩО" } } strong { "{round2(net_total + vat_total):.2} €" }
+                        span { strong { "ОБЩО" } } strong { "{round2(net_total + vat_total):.2} {currency}" }
                     }
                 }
                 div { class: "receive-actions",

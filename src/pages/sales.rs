@@ -1,6 +1,8 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner, Modal};
+use crate::components::forms::{SelectInput, TextInput};
 use crate::models::{Payment, Product, Sale, SaleLine, SaleLineInput};
+use crate::pages::products::quick_create_product;
 use crate::pages::sales_api::{merge_sales_into_invoice, update_sale, void_sale};
 use crate::params;
 use dioxus::prelude::*;
@@ -274,6 +276,15 @@ pub fn Sales() -> Element {
     let mut add_qty = use_signal(|| 1.0f64);
     let mut add_price = use_signal(|| 0.0f64);
     let mut add_discount = use_signal(|| 0.0f64);
+    let mut prod_query = use_signal(|| String::new());
+    let mut quick_prod_open = use_signal(|| false);
+    let mut qp_name = use_signal(|| String::new());
+    let mut qp_barcode = use_signal(|| String::new());
+    let mut qp_price = use_signal(|| String::new());
+    let mut qp_purchase_price = use_signal(|| String::new());
+    let mut qp_vat = use_signal(|| "20".to_string());
+    let mut qp_err = use_signal(|| None::<String>);
+    let mut qp_saving = use_signal(|| false);
     let mut selected = use_signal(|| Vec::<String>::new());
     let mut merging = use_signal(|| false);
 
@@ -369,6 +380,19 @@ pub fn Sales() -> Element {
         Some(Ok(list)) => list.clone(),
         _ => vec![],
     };
+    let pq = prod_query().trim().to_lowercase();
+    let prod_matches: Vec<Product> = product_list
+        .iter()
+        .filter(|p| {
+            p.is_active
+                && (pq.is_empty()
+                    || p.name.to_lowercase().contains(&pq)
+                    || p.barcode.as_deref().unwrap_or("").to_lowercase().contains(&pq)
+                    || p.sku.as_deref().unwrap_or("").to_lowercase().contains(&pq))
+        })
+        .take(8)
+        .cloned()
+        .collect();
 
     let e_user = user_id.clone();
     let e_company = company_id.clone();
@@ -404,6 +428,9 @@ pub fn Sales() -> Element {
                     add_qty.set(1.0);
                     add_price.set(0.0);
                     add_discount.set(0.0);
+                    prod_query.set(String::new());
+                    quick_prod_open.set(false);
+                    qp_err.set(None);
                     edit_open.set(true);
                 }
                 Err(e) => error.set(Some(e.to_string())),
@@ -457,6 +484,60 @@ pub fn Sales() -> Element {
         }
     };
 
+    let qp_user = user_id.clone();
+    let qp_company = company_id.clone();
+    let on_quick_product_save = move |_| {
+        let uid = qp_user.clone();
+        let cid = qp_company.clone();
+        let n = qp_name().trim().to_string();
+        if n.is_empty() {
+            qp_err.set(Some("Името на продукта е задължително.".to_string()));
+            return;
+        }
+        let price = qp_price().replace(',', ".").parse::<f64>().unwrap_or(-1.0);
+        let purchase_price = {
+            let s = qp_purchase_price().replace(',', ".");
+            if s.trim().is_empty() { 0.0 } else { s.parse::<f64>().unwrap_or(-1.0) }
+        };
+        let vat = qp_vat().parse::<f64>().unwrap_or(20.0);
+        if !price.is_finite() || price < 0.0 || !purchase_price.is_finite() || purchase_price < 0.0 {
+            qp_err.set(Some("Цените трябва да са неотрицателни.".to_string()));
+            return;
+        }
+        let bc = qp_barcode().trim().to_string();
+        let bc = if bc.is_empty() { None } else { Some(bc) };
+        qp_err.set(None);
+        qp_saving.set(true);
+        spawn(async move {
+            match quick_create_product(uid, cid, n.clone(), price, purchase_price, vat, bc, None).await {
+                Ok(p) => {
+                    let mut ls = edit_lines();
+                    ls.push(SaleLineInput {
+                        product_id: p.id.clone().unwrap_or_default(),
+                        name: p.name.clone(),
+                        qty: 1.0,
+                        unit_price: p.price,
+                        discount_pct: 0.0,
+                        discount_mode: "pct".to_string(),
+                        vat_rate: p.vat_rate,
+                        track_stock: p.track_stock && !p.is_service,
+                        unit_coeff: 1.0,
+                        unit_name: p.unit_name.clone().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| "бр".to_string()),
+                        serials: vec![],
+                    });
+                    edit_lines.set(ls);
+                    qp_name.set(String::new()); qp_barcode.set(String::new());
+                    qp_price.set(String::new()); qp_purchase_price.set(String::new()); qp_vat.set("20".to_string());
+                    prod_query.set(String::new());
+                    quick_prod_open.set(false);
+                    tick += 1;
+                }
+                Err(e) => qp_err.set(Some(e.to_string())),
+            }
+            qp_saving.set(false);
+        });
+    };
+
     let select_products = product_list.clone();
     let mut on_pick_product = move |pid: String| {
         if let Some(p) = select_products.iter().find(|p| p.id.as_deref() == Some(pid.as_str())) {
@@ -493,6 +574,12 @@ pub fn Sales() -> Element {
             add_discount.set(0.0);
         }
     };
+
+    let selected_add_name = product_list
+        .iter()
+        .find(|p| p.id.as_deref() == Some(add_pid().as_str()))
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "— изберете от търсачката —".to_string());
 
     if company_id.is_empty() {
         return rsx! {
@@ -731,6 +818,8 @@ pub fn Sales() -> Element {
             is_open: edit_open(),
             title: "Редакция на продажба".to_string(),
             on_close: move |_| edit_open.set(false),
+            max_width: 950,
+            dark: true,
             p { style: "font-size: 13px; color: #7f8c8d; margin-bottom: 10px;",
                 "Сметка №{edit_number} — промените коригират наличностите. Плащанията не се променят."
             }
@@ -759,20 +848,91 @@ pub fn Sales() -> Element {
                     }
                 }
             }
-            div { style: "display: flex; gap: 8px; align-items: flex-end; margin-top: 12px; flex-wrap: wrap;",
-                div { class: "form-group", style: "margin: 0; min-width: 220px;",
-                    label { class: "form-label", "Добави продукт" }
-                    select {
-                        class: "form-input",
-                        onchange: move |e| on_pick_product(e.value()),
-                        option { value: "", selected: add_pid().is_empty(), "— изберете —" }
-                        for p in product_list.iter().filter(|p| p.is_active) {
-                            option {
-                                value: "{p.id.clone().unwrap_or_default()}",
-                                selected: add_pid() == p.id.clone().unwrap_or_default(),
-                                "{p.name}"
+            div { style: "margin-top: 12px;",
+                label { class: "form-label", "Добави продукт (търсене по име/баркод/SKU)" }
+                input {
+                    class: "form-input",
+                    value: "{prod_query}",
+                    placeholder: "Търси продукт...",
+                    oninput: move |e| prod_query.set(e.value()),
+                }
+                if !prod_matches.is_empty() {
+                    div { class: "search-dropdown", style: "max-height: 170px;",
+                        for p in prod_matches.iter() {
+                            {
+                                let pid = p.id.clone().unwrap_or_default();
+                                let pname = p.name.clone();
+                                let pprice = p.price;
+                                let pvat = p.vat_rate;
+                                let pcode = p.barcode.clone().unwrap_or_default();
+                                let mut pick = on_pick_product.clone();
+                                rsx! {
+                                    button {
+                                        key: "{pid}",
+                                        r#type: "button",
+                                        class: "search-option",
+                                        onclick: move |_| {
+                                            pick(pid.clone());
+                                            prod_query.set(String::new());
+                                        },
+                                        div { style: "font-weight: 600;", "{pname}" }
+                                        div { style: "font-size: 11px; opacity: 0.75;", "{pprice:.2} € · ДДС {pvat:.0}% {pcode}" }
+                                    }
+                                }
                             }
                         }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "search-add-btn",
+                    style: "border-radius: 8px; border: 1px dashed #355268; margin-top: 6px;",
+                    onclick: move |_| {
+                        qp_name.set(prod_query().trim().to_string());
+                        qp_err.set(None);
+                        quick_prod_open.set(true);
+                    },
+                    "+ Нов продукт"
+                }
+                if quick_prod_open() {
+                    div { class: "quick-add-panel",
+                        div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;",
+                            strong { "Нов продукт" }
+                            button { class: "search-chip-clear", r#type: "button", onclick: move |_| quick_prod_open.set(false), "×" }
+                        }
+                        if let Some(e) = qp_err() {
+                            p { style: "color: #e74c3c; font-size: 12px; margin: 0 0 8px;", "{e}" }
+                        }
+                        div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px;",
+                            TextInput { label: "Име".to_string(), value: qp_name, required: true }
+                            TextInput { label: "Баркод".to_string(), value: qp_barcode }
+                            TextInput { label: "Продажна цена с ДДС (EUR)".to_string(), value: qp_price, required: true }
+                            TextInput { label: "Доставна цена (EUR)".to_string(), value: qp_purchase_price }
+                            SelectInput {
+                                label: "ДДС ставка".to_string(),
+                                value: qp_vat,
+                                options: crate::models::VAT_RATES.iter().map(|(r, l)| (format!("{}", r), l.to_string())).collect(),
+                            }
+                        }
+                        div { style: "display: flex; gap: 8px; justify-content: flex-end;",
+                            Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| quick_prod_open.set(false) }
+                            Button {
+                                text: if qp_saving() { "Записване...".to_string() } else { "Запази продукта".to_string() },
+                                variant: Some("success".to_string()),
+                                disabled: Some(qp_saving()),
+                                onclick: on_quick_product_save
+                            }
+                        }
+                    }
+                }
+            }
+            div { style: "display: flex; gap: 8px; align-items: flex-end; margin-top: 12px; flex-wrap: wrap;",
+                div { class: "form-group", style: "margin: 0; min-width: 220px;",
+                    label { class: "form-label", "Избран продукт" }
+                    input {
+                        class: "form-input",
+                        value: "{selected_add_name}",
+                        disabled: true,
                     }
                 }
                 div { class: "form-group", style: "margin: 0;",

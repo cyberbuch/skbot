@@ -493,3 +493,227 @@ input[type="number"] {
 @media print {
     .invoice-a4 { border: none !important; max-width: none !important; padding: 0 !important; margin: 0 !important; }
 }
+
+/* Modal panel system */
+.modal-backdrop {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 1050;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+}
+.modal-backdrop-blur {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(10, 18, 24, 0.55);
+    backdrop-filter: blur(4px);
+}
+.modal-panel {
+    position: relative;
+    background: #ffffff;
+    border-radius: 16px;
+    box-shadow: 0 4px 6px rgba(0,0,0,0.03), 0 10px 20px rgba(0,0,0,0.05), 0 25px 50px rgba(0,0,0,0.12);
+    width: 95%;
+    max-height: 92vh;
+    z-index: 1060;
+    border: 1px solid rgba(0,0,0,0.05);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.modal-header {
+    padding: 18px 24px;
+    border-bottom: 1px solid rgba(0,0,0,0.06);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+}
+.modal-title {
+    margin: 0;
+    color: #1a252f;
+    font-weight: 600;
+    font-size: 18px;
+}
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    cursor: pointer;
+    color: #95a5a6;
+    line-height: 1;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    transition: all 0.15s ease;
+}
+.modal-close:hover { background: rgba(0,0,0,0.06); color: #2c3e50; }
+.modal-body {
+    padding: 22px 24px;
+    overflow-y: auto;
+    flex: 1;
+}
+
+/* Soft dark modal theme (invoices, deliveries) */
+.modal-panel-dark {
+    background: linear-gradient(180deg, #1e3040 0%, #172633 100%);
+    color: #e6f0f7;
+    border: 1px solid #355268;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.5), 0 0 0 1px rgba(255,255,255,0.03);
+}
+.modal-panel-dark .modal-header {
+    background: rgba(8, 16, 24, 0.28);
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+}
+.modal-panel-dark .modal-title { color: #f0f6fa; }
+.modal-panel-dark .modal-close { color: #93adc0; }
+.modal-panel-dark .modal-close:hover { background: rgba(255,255,255,0.08); color: #ffffff; }
+.modal-panel-dark .form-label { color: #a9c0d1; }
+.modal-panel-dark .form-input,
+.modal-panel-dark select,
+.modal-panel-dark textarea {
+    background: #132230;
+    color: #eaf3fa;
+    border-color: #355268;
+    box-shadow: inset 0 1px 2px rgba(0,0,0,0.2);
+}
+.modal-panel-dark .form-input:focus,
+.modal-panel-dark select:focus,
+.modal-panel-dark textarea:focus {
+    border-color: #4da3ff;
+    box-shadow: 0 0 0 3px rgba(77, 163, 255, 0.18);
+}
+.modal-panel-dark .form-input::placeholder { color: #7e97aa; }
+.modal-panel-dark select option { background: #132230; color: #eaf3fa; }
+.modal-panel-dark p { color: #b8ccda; }
+.modal-panel-dark h1, .modal-panel-dark h2, .modal-panel-dark h3, .modal-panel-dark h4 { color: #eef5fa; }
+.modal-panel-dark .table { color: #dce8f1; }
+.modal-panel-dark .table thead tr { background: #132230; }
+.modal-panel-dark .table th {
+    color: #9db6c8;
+    border-bottom-color: #2b4558;
+    font-weight: 600;
+    background: transparent;
+}
+.modal-panel-dark .table td { border-bottom-color: #294254; color: #e2edf5; }
+.modal-panel-dark .table tbody tr:hover { background: rgba(77, 163, 255, 0.08); }
+.modal-panel-dark .btn-secondary { background: #2d475b; color: #eaf3fa; }
+.modal-panel-dark .btn-secondary:hover:not(:disabled) { background: #3a596f; }
+.modal-panel-dark a { color: #6cb8ff; }
+.modal-panel-dark .required { color: #ff8075; }
+
+/* Searchable selector */
+.search-box { position: relative; }
+.search-chip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid #d1d8e0;
+    background: #ffffff;
+    color: #2c3e50;
+    margin-bottom: 6px;
+    font-size: 13.5px;
+    font-weight: 600;
+}
+.modal-panel-dark .search-chip {
+    background: #132230;
+    border-color: #355268;
+    color: #f0f6fa;
+}
+.search-chip-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.search-chip-clear {
+    background: none;
+    border: none;
+    color: #e74c3c;
+    cursor: pointer;
+    font-size: 18px;
+    line-height: 1;
+    padding: 0 4px;
+}
+.search-dropdown {
+    border: 1px solid #d1d8e0;
+    border-radius: 10px;
+    margin-top: 6px;
+    max-height: 230px;
+    overflow-y: auto;
+    background: #ffffff;
+    box-shadow: 0 10px 24px rgba(0,0,0,0.10);
+}
+.modal-panel-dark .search-dropdown {
+    background: #132230;
+    border-color: #355268;
+    box-shadow: 0 12px 28px rgba(0,0,0,0.35);
+}
+.search-option {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 9px 12px;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid #f0f2f5;
+    color: #2c3e50;
+    cursor: pointer;
+    font-size: 13px;
+}
+.modal-panel-dark .search-option {
+    color: #e2edf5;
+    border-bottom-color: #294254;
+}
+.search-option:hover { background: #eef6ff; }
+.modal-panel-dark .search-option:hover { background: rgba(77, 163, 255, 0.16); }
+.search-empty {
+    padding: 10px 12px;
+    color: #8fa9b1;
+    font-size: 12.5px;
+}
+.search-add-btn {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 10px 12px;
+    border: none;
+    border-top: 1px dashed #d1d8e0;
+    background: #f4faff;
+    color: #2980b9;
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 13px;
+}
+.modal-panel-dark .search-add-btn {
+    background: #1a2f3f;
+    color: #7cc4ff;
+    border-top-color: #355268;
+}
+.search-add-btn:hover { filter: brightness(1.08); }
+.quick-add-panel {
+    margin: 8px 0 14px;
+    padding: 14px;
+    border: 1px solid #d1d8e0;
+    border-radius: 10px;
+    background: #f8fafc;
+}
+.modal-panel-dark .quick-add-panel {
+    background: rgba(10, 20, 28, 0.45);
+    border-color: #355268;
+}

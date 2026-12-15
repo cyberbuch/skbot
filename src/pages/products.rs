@@ -240,6 +240,71 @@ async fn save_product(
 }
 
 #[server]
+#[allow(clippy::too_many_arguments)]
+pub async fn quick_create_product(
+    user_id: String,
+    company_id: String,
+    name: String,
+    price: f64,
+    purchase_price: f64,
+    vat_rate: f64,
+    barcode: Option<String>,
+    unit_id: Option<String>,
+) -> Result<Product, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::{fetch_one, query};
+    use crate::server::guard::require_permission;
+    require_permission(&user_id, &company_id, "catalog.manage").await?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(ServerFnError::new("Името на продукта е задължително."));
+    }
+    if !price.is_finite() || price < 0.0 || !purchase_price.is_finite() || purchase_price < 0.0 {
+        return Err(ServerFnError::new("Цените трябва да са неотрицателни."));
+    }
+    if !VAT_RATES.iter().any(|(r, _)| *r == vat_rate) {
+        return Err(ServerFnError::new("Невалидна ДДС ставка."));
+    }
+    let barcode = barcode.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+    if let Some(bc) = barcode.as_deref() {
+        let dup = query(
+            "SELECT id FROM product WHERE company_id = type::record($company_id) AND barcode = $barcode LIMIT 1",
+            params! { "company_id" => company_id, "barcode" => bc },
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+        if !dup.is_empty() {
+            return Err(ServerFnError::new("Вече има продукт с този баркод."));
+        }
+    }
+    let unit_id = unit_id.filter(|u| !u.trim().is_empty());
+    let unit_part = match unit_id {
+        Some(_) => "unit_id = type::record($unit_id)",
+        None => "unit_id = NONE",
+    };
+    let product: Product = fetch_one(
+        &format!(
+            "CREATE product SET company_id = type::record($company_id), name = $name, barcode = $barcode, {}, unit_coeff = 1, vat_rate = $vat_rate, price = $price, purchase_price = $purchase_price, min_qty = 0, nominal_qty = 0, track_stock = true, track_serial = false, is_service = false, is_active = true RETURN AFTER",
+            unit_part
+        ),
+        params! {
+            "company_id" => company_id,
+            "name" => name,
+            "barcode" => barcode,
+            "unit_id" => unit_id,
+            "vat_rate" => vat_rate,
+            "price" => price,
+            "purchase_price" => purchase_price,
+        },
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Неуспешно създаване на продукт."))?;
+    Ok(product)
+}
+
+#[server]
 async fn toggle_product_active(user_id: String, company_id: String, id: String, active: bool) -> Result<(), ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;

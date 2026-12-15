@@ -1,7 +1,10 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
+use crate::components::forms::{SelectInput, TextInput};
+use crate::components::search::SearchSelect;
 use crate::models::{Purchase, PurchaseLine, PurchaseLineInput};
-use crate::pages::suppliers::fetch_suppliers;
+use crate::pages::products::quick_create_product;
+use crate::pages::suppliers::{fetch_suppliers, quick_create_supplier};
 use crate::params;
 use dioxus::prelude::*;
 
@@ -88,6 +91,8 @@ pub async fn save_purchase(
     note: Option<String>,
     lines: Vec<PurchaseLineInput>,
     kind: String,
+    currency: String,
+    currency_rate: f64,
 ) -> Result<String, ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
@@ -102,6 +107,14 @@ pub async fn save_purchase(
     if date.len() != 10 {
         return Err(ServerFnError::new("Невалидна дата (ГГГГ-ММ-ДД)."));
     }
+    let (currency, rate) = crate::pages::currencies::resolve_currency_rate(
+        &company_id,
+        &currency,
+        currency_rate,
+        &date,
+    )
+    .await
+    .map_err(ServerFnError::new)?;
 
     let mut total = 0.0f64;
     let mut vat_total = 0.0f64;
@@ -109,7 +122,8 @@ pub async fn save_purchase(
         if !l.qty.is_finite() || l.qty <= 0.0 || !l.price.is_finite() || l.price < 0.0 {
             return Err(ServerFnError::new("Невалидно количество или цена."));
         }
-        let net = crate::models::round2(l.qty * l.price);
+        let price_eur = crate::models::round2(l.price / rate);
+        let net = crate::models::round2(l.qty * price_eur);
         total += net;
         vat_total += crate::models::round2(net * l.vat_rate / 100.0);
     }
@@ -136,17 +150,20 @@ pub async fn save_purchase(
         "total" => total,
         "vat_total" => vat_total,
         "note" => note.clone().filter(|s| !s.trim().is_empty()),
+        "currency" => currency,
+        "currency_rate" => rate,
         "user_id" => user_id,
     });
 
     let mut statements = vec![
         format!(
-            "LET $p = (CREATE purchase SET company_id = type::record($company_id), shop_id = type::record($shop_id), kind = $kind, {}, invoice_number = $invoice_number, date = $date, status = 'draft', total = $total, vat_total = $vat_total, note = $note, user_id = type::record($user_id), created_at = time::now() RETURN AFTER)[0].id",
+            "LET $p = (CREATE purchase SET company_id = type::record($company_id), shop_id = type::record($shop_id), kind = $kind, {}, invoice_number = $invoice_number, date = $date, status = 'draft', total = $total, vat_total = $vat_total, note = $note, currency = $currency, currency_rate = $currency_rate, user_id = type::record($user_id), created_at = time::now() RETURN AFTER)[0].id",
             supplier_part
         ),
     ];
     for (j, l) in lines.iter().enumerate() {
-        let net = crate::models::round2(l.qty * l.price);
+        let price_eur = crate::models::round2(l.price / rate);
+        let net = crate::models::round2(l.qty * price_eur);
         let pid_part = if l.product_id.trim().is_empty() {
             "NONE".to_string()
         } else {
@@ -159,7 +176,7 @@ pub async fn save_purchase(
         ));
         tx_params.push((format!("l{j}_name"), bind_ref(&l.name)));
         tx_params.push((format!("l{j}_qty"), bind_ref(&l.qty)));
-        tx_params.push((format!("l{j}_price"), bind_ref(&l.price)));
+        tx_params.push((format!("l{j}_price"), bind_ref(&price_eur)));
         tx_params.push((format!("l{j}_vat_rate"), bind_ref(&l.vat_rate)));
         tx_params.push((format!("l{j}_total"), bind_ref(&net)));
         tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&unit_coeff)));
@@ -232,6 +249,8 @@ pub async fn create_restock_order(
         Some(format!("Автоматична заявка при ниска наличност (наличност {:.3})", cur)),
         vec![line],
         "purchase".to_string(),
+        "EUR".to_string(),
+        1.0,
     )
     .await
 }
@@ -484,6 +503,8 @@ pub async fn update_purchase(
     note: Option<String>,
     lines: Vec<PurchaseLineInput>,
     kind: String,
+    currency: String,
+    currency_rate: f64,
 ) -> Result<(), ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
@@ -509,6 +530,14 @@ pub async fn update_purchase(
     if purchase.status != "draft" {
         return Err(ServerFnError::new("Редакция е само на чернова."));
     }
+    let (currency, rate) = crate::pages::currencies::resolve_currency_rate(
+        &company_id,
+        &currency,
+        currency_rate,
+        &date,
+    )
+    .await
+    .map_err(ServerFnError::new)?;
 
     let mut total = 0.0f64;
     let mut vat_total = 0.0f64;
@@ -516,7 +545,8 @@ pub async fn update_purchase(
         if !l.qty.is_finite() || l.qty <= 0.0 || !l.price.is_finite() || l.price < 0.0 {
             return Err(ServerFnError::new("Невалидно количество или цена."));
         }
-        let net = crate::models::round2(l.qty * l.price);
+        let price_eur = crate::models::round2(l.price / rate);
+        let net = crate::models::round2(l.qty * price_eur);
         total += net;
         vat_total += crate::models::round2(net * l.vat_rate / 100.0);
     }
@@ -541,17 +571,20 @@ pub async fn update_purchase(
         "note" => note.clone().filter(|s| !s.trim().is_empty()),
         "total" => total,
         "vat_total" => vat_total,
+        "currency" => currency,
+        "currency_rate" => rate,
     });
 
     let mut statements = vec![
         "DELETE purchase_line WHERE purchase_id = type::record($id)".to_string(),
         format!(
-            "UPDATE type::record($id) SET kind = $kind, {}, invoice_number = $invoice_number, date = $date, note = $note, total = $total, vat_total = $vat_total",
+            "UPDATE type::record($id) SET kind = $kind, {}, invoice_number = $invoice_number, date = $date, note = $note, total = $total, vat_total = $vat_total, currency = $currency, currency_rate = $currency_rate",
             supplier_part
         ),
     ];
     for (j, l) in lines.iter().enumerate() {
-        let net = crate::models::round2(l.qty * l.price);
+        let price_eur = crate::models::round2(l.price / rate);
+        let net = crate::models::round2(l.qty * price_eur);
         let pid_part = if l.product_id.trim().is_empty() {
             "NONE".to_string()
         } else {
@@ -564,7 +597,7 @@ pub async fn update_purchase(
         ));
         tx_params.push((format!("l{j}_name"), bind_ref(&l.name)));
         tx_params.push((format!("l{j}_qty"), bind_ref(&l.qty)));
-        tx_params.push((format!("l{j}_price"), bind_ref(&l.price)));
+        tx_params.push((format!("l{j}_price"), bind_ref(&price_eur)));
         tx_params.push((format!("l{j}_vat_rate"), bind_ref(&l.vat_rate)));
         tx_params.push((format!("l{j}_total"), bind_ref(&net)));
         tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&unit_coeff)));
@@ -587,6 +620,27 @@ pub fn Purchases() -> Element {
     let mut edit_note = use_signal(|| String::new());
     let mut edit_lines = use_signal(|| Vec::<PurchaseLineInput>::new());
     let mut edit_kind = use_signal(|| "purchase".to_string());
+    let mut edit_currency = use_signal(|| "EUR".to_string());
+    let mut edit_currency_rate = use_signal(|| "1".to_string());
+    let mut sup_query = use_signal(|| String::new());
+    let mut quick_sup_open = use_signal(|| false);
+    let mut qs_name = use_signal(|| String::new());
+    let mut qs_eik = use_signal(|| String::new());
+    let mut qs_vat = use_signal(|| String::new());
+    let mut qs_phone = use_signal(|| String::new());
+    let mut qs_email = use_signal(|| String::new());
+    let mut qs_address = use_signal(|| String::new());
+    let mut qs_err = use_signal(|| None::<String>);
+    let mut qs_saving = use_signal(|| false);
+    let mut prod_query = use_signal(|| String::new());
+    let mut quick_prod_open = use_signal(|| false);
+    let mut qp_name = use_signal(|| String::new());
+    let mut qp_barcode = use_signal(|| String::new());
+    let mut qp_price = use_signal(|| String::new());
+    let mut qp_purchase_price = use_signal(|| String::new());
+    let mut qp_vat = use_signal(|| "20".to_string());
+    let mut qp_err = use_signal(|| None::<String>);
+    let mut qp_saving = use_signal(|| false);
     let mut serial_modal = use_signal(|| false);
     let mut serial_purchase_id = use_signal(|| String::new());
     let mut serial_lines = use_signal(|| Vec::<(String, String, f64)>::new());
@@ -694,6 +748,19 @@ pub fn Purchases() -> Element {
         Some(Ok(list)) => list.clone(),
         _ => vec![],
     };
+    let pq = prod_query().trim().to_lowercase();
+    let prod_matches: Vec<crate::models::Product> = product_list
+        .iter()
+        .filter(|p| {
+            p.is_active
+                && (pq.is_empty()
+                    || p.name.to_lowercase().contains(&pq)
+                    || p.barcode.as_deref().unwrap_or("").to_lowercase().contains(&pq)
+                    || p.sku.as_deref().unwrap_or("").to_lowercase().contains(&pq))
+        })
+        .take(8)
+        .cloned()
+        .collect();
 
     let e_user = user_id.clone();
     let e_company = company_id.clone();
@@ -710,6 +777,14 @@ pub fn Purchases() -> Element {
                     edit_date.set(p.date.clone());
                     edit_note.set(p.note.clone().unwrap_or_default());
                     edit_kind.set(if p.kind == "return" { "return".to_string() } else { "purchase".to_string() });
+                    let p_rate = if p.currency_rate.is_finite() && p.currency_rate > 0.0 { p.currency_rate } else { 1.0 };
+                    let p_cur = if p.currency.trim().is_empty() { "EUR".to_string() } else { p.currency.clone() };
+                    edit_currency.set(p_cur);
+                    edit_currency_rate.set(format!("{}", p_rate));
+                    sup_query.set(String::new());
+                    prod_query.set(String::new());
+                    quick_sup_open.set(false); qs_err.set(None);
+                    quick_prod_open.set(false); qp_err.set(None);
                     let ls: Vec<PurchaseLineInput> = lines
                         .iter()
                         .map(|l| PurchaseLineInput {
@@ -717,7 +792,7 @@ pub fn Purchases() -> Element {
                             name: l.product_name.clone(),
                             barcode: None,
                             qty: l.qty,
-                            price: l.price,
+                            price: crate::models::round2(l.price * p_rate),
                             vat_rate: l.vat_rate,
                             unit_coeff: if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
                         })
@@ -745,12 +820,98 @@ pub fn Purchases() -> Element {
         let date = edit_date();
         let ls = edit_lines();
         let kind = edit_kind();
+        let cur = edit_currency();
+        let rate = edit_currency_rate().replace(',', ".").parse::<f64>().unwrap_or(0.0);
         error.set(None);
         spawn(async move {
-            match update_purchase(uid, cid, id, sup, inv, date, note, ls, kind).await {
+            match update_purchase(uid, cid, id, sup, inv, date, note, ls, kind, cur, rate).await {
                 Ok(()) => { show_edit.set(false); notice.set(Some("Доставката е обновена.".to_string())); tick += 1; }
                 Err(e) => error.set(Some(e.to_string())),
             }
+        });
+    };
+
+    let qs_user = user_id.clone();
+    let qs_company = company_id.clone();
+    let on_quick_supplier_save = move |_| {
+        let uid = qs_user.clone();
+        let cid = qs_company.clone();
+        let n = qs_name().trim().to_string();
+        if n.is_empty() {
+            qs_err.set(Some("Името на доставчика е задължително.".to_string()));
+            return;
+        }
+        let opt = |s: String| if s.trim().is_empty() { None } else { Some(s.trim().to_string()) };
+        let eik = opt(qs_eik());
+        let vat = opt(qs_vat());
+        let phone = opt(qs_phone());
+        let email = opt(qs_email());
+        let address = opt(qs_address());
+        qs_err.set(None);
+        qs_saving.set(true);
+        spawn(async move {
+            match quick_create_supplier(uid, cid, n, eik, vat, phone, email, address).await {
+                Ok(sup) => {
+                    edit_supplier_id.set(sup.id.clone().unwrap_or_default());
+                    sup_query.set(String::new());
+                    quick_sup_open.set(false);
+                    qs_name.set(String::new()); qs_eik.set(String::new()); qs_vat.set(String::new());
+                    qs_phone.set(String::new()); qs_email.set(String::new()); qs_address.set(String::new());
+                    tick += 1;
+                }
+                Err(e) => qs_err.set(Some(e.to_string())),
+            }
+            qs_saving.set(false);
+        });
+    };
+
+    let qp_user = user_id.clone();
+    let qp_company = company_id.clone();
+    let on_quick_product_save = move |_| {
+        let uid = qp_user.clone();
+        let cid = qp_company.clone();
+        let n = qp_name().trim().to_string();
+        if n.is_empty() {
+            qp_err.set(Some("Името на продукта е задължително.".to_string()));
+            return;
+        }
+        let price = {
+            let s = qp_price().replace(',', ".");
+            if s.trim().is_empty() { 0.0 } else { s.parse::<f64>().unwrap_or(-1.0) }
+        };
+        let purchase_price = qp_purchase_price().replace(',', ".").parse::<f64>().unwrap_or(0.0);
+        let purchase_price = if purchase_price.is_finite() { purchase_price.max(0.0) } else { 0.0 };
+        let vat = qp_vat().parse::<f64>().unwrap_or(20.0);
+        let barcode = qp_barcode().trim().to_string();
+        let barcode = if barcode.is_empty() { None } else { Some(barcode) };
+        let edit_rate = edit_currency_rate().replace(',', ".").parse::<f64>().unwrap_or(1.0);
+        let edit_rate = if edit_rate.is_finite() && edit_rate > 0.0 { edit_rate } else { 1.0 };
+        qp_err.set(None);
+        qp_saving.set(true);
+        spawn(async move {
+            match quick_create_product(uid, cid, n.clone(), price, purchase_price, vat, barcode, None).await {
+                Ok(p) => {
+                    let base = if p.purchase_price > 0.0 { p.purchase_price } else { p.price };
+                    let mut ls = edit_lines();
+                    ls.push(PurchaseLineInput {
+                        product_id: p.id.clone().unwrap_or_default(),
+                        name: p.name.clone(),
+                        barcode: p.barcode.clone(),
+                        qty: 1.0,
+                        price: crate::models::round2(base * edit_rate),
+                        vat_rate: p.vat_rate,
+                        unit_coeff: 1.0,
+                    });
+                    edit_lines.set(ls);
+                    qp_name.set(String::new()); qp_barcode.set(String::new());
+                    qp_price.set(String::new()); qp_purchase_price.set(String::new()); qp_vat.set("20".to_string());
+                    prod_query.set(String::new());
+                    quick_prod_open.set(false);
+                    tick += 1;
+                }
+                Err(e) => qp_err.set(Some(e.to_string())),
+            }
+            qp_saving.set(false);
         });
     };
 
@@ -776,6 +937,26 @@ pub fn Purchases() -> Element {
                     notice.set(Some("Доставката е приета — наличностите са обновени.".to_string()));
                     tick += 1;
                 }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
+
+    let ecb_user = user_id.clone();
+    let ecb_company = company_id.clone();
+    let on_edit_ecb = move |_| {
+        let uid = ecb_user.clone();
+        let cid = ecb_company.clone();
+        let cur = edit_currency();
+        let date = edit_date();
+        error.set(None);
+        spawn(async move {
+            match crate::pages::currencies::get_ecb_rate(uid, cid, cur, date).await {
+                Ok(Some((r, used))) => {
+                    edit_currency_rate.set(format!("{:.4}", r));
+                    notice.set(Some(format!("Курс от ЕЦБ: {:.4} (от {})", r, used)));
+                }
+                Ok(None) => error.set(Some("Няма курс от ЕЦБ за избраната валута и дата.".to_string())),
                 Err(e) => error.set(Some(e.to_string())),
             }
         });
@@ -826,6 +1007,10 @@ pub fn Purchases() -> Element {
                                             let pid_return = pid.clone();
                                             let is_draft = p.status == "draft";
                                             let is_return = p.kind == "return";
+                                            let p_rate = if p.currency_rate.is_finite() && p.currency_rate > 0.0 { p.currency_rate } else { 1.0 };
+                                            let p_cur = if p.currency.trim().is_empty() { "EUR".to_string() } else { p.currency.clone() };
+                                            let p_total_cur = crate::models::round2(p.total * p_rate);
+                                            let p_vat_cur = crate::models::round2(p.vat_total * p_rate);
                                             let mut on_detail = on_detail.clone();
                                             let mut on_receive = on_receive.clone();
                                             let mut on_edit = on_edit.clone();
@@ -835,8 +1020,8 @@ pub fn Purchases() -> Element {
                                                     td { "{p.date}" }
                                                     td { "{p.supplier_name.clone().unwrap_or_else(|| \"—\".to_string())}" }
                                                     td { "{p.invoice_number.clone().unwrap_or_default()}" }
-                                                    td { "{p.total:.2}" }
-                                                    td { "{p.vat_total:.2}" }
+                                                    td { "{p_total_cur:.2} {p_cur}" }
+                                                    td { "{p_vat_cur:.2} {p_cur}" }
                                                     td {
                                                         if is_return {
                                                             span { class: "badge badge-danger", "Връщане" }
@@ -891,31 +1076,39 @@ pub fn Purchases() -> Element {
             title: "Детайли на доставка".to_string(),
             on_close: move |_| detail.set(None),
             if let Some((p, lines)) = detail() {
-                p { style: "font-size: 13px; color: #7f8c8d;",
-                    "{p.date} · {p.supplier_name.clone().unwrap_or_default()} · фактура №{p.invoice_number.clone().unwrap_or_default()}"
-                }
-                table { class: "table",
-                    thead { tr { th { "Продукт" } th { "К-во" } th { "Цена (без ДДС)" } th { "ДДС %" } th { "Стойност" } } }
-                    tbody {
-                        for l in lines.iter() {
-                            tr {
-                                td { "{l.product_name}" }
-                                td {
-                                    if l.unit_coeff > 1.0 {
-                                        "{l.qty:.0} оп. ({crate::models::round2(l.qty * l.unit_coeff):.0} бр.)"
-                                    } else {
-                                        "{l.qty:.3}"
+                {
+                    let p_rate = if p.currency_rate.is_finite() && p.currency_rate > 0.0 { p.currency_rate } else { 1.0 };
+                    let p_cur = if p.currency.trim().is_empty() { "EUR".to_string() } else { p.currency.clone() };
+                    let tot_cur = crate::models::round2(p.total * p_rate);
+                    let vat_cur = crate::models::round2(p.vat_total * p_rate);
+                    rsx! {
+                        p { style: "font-size: 13px; color: #7f8c8d;",
+                            "{p.date} · {p.supplier_name.clone().unwrap_or_default()} · фактура №{p.invoice_number.clone().unwrap_or_default()} · курс 1 EUR = {p_rate:.4} {p_cur}"
+                        }
+                        table { class: "table",
+                            thead { tr { th { "Продукт" } th { "К-во" } th { "Цена (без ДДС)" } th { "ДДС %" } th { "Стойност" } } }
+                            tbody {
+                                for l in lines.iter() {
+                                    tr {
+                                        td { "{l.product_name}" }
+                                        td {
+                                            if l.unit_coeff > 1.0 {
+                                                "{l.qty:.0} оп. ({crate::models::round2(l.qty * l.unit_coeff):.0} бр.)"
+                                            } else {
+                                                "{l.qty:.3}"
+                                            }
+                                        }
+                                        td { "{crate::models::round2(l.price * p_rate):.2} {p_cur}" }
+                                        td { "{l.vat_rate:.0}%" }
+                                        td { "{crate::models::round2(l.total * p_rate):.2} {p_cur}" }
                                     }
                                 }
-                                td { "{l.price:.2}" }
-                                td { "{l.vat_rate:.0}%" }
-                                td { "{l.total:.2}" }
                             }
                         }
+                        p { style: "margin-top: 10px; font-size: 15px;",
+                            strong { "Общо: {tot_cur:.2} {p_cur} (в EUR: {p.total:.2} EUR) + ДДС {vat_cur:.2} {p_cur}" }
+                        }
                     }
-                }
-                p { style: "margin-top: 10px; font-size: 15px;",
-                    strong { "Общо: {p.total:.2} EUR + ДДС {p.vat_total:.2} EUR" }
                 }
             }
         }
@@ -924,22 +1117,49 @@ pub fn Purchases() -> Element {
             is_open: show_edit(),
             title: "Редакция на доставка".to_string(),
             on_close: move |_| show_edit.set(false),
+            max_width: 1100,
+            dark: true,
             div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px;",
-                div { class: "form-group",
-                    label { class: "form-label", "Доставчик" }
-                    select {
-                        class: "form-input",
-                        value: "{edit_supplier_id}",
-                        onchange: move |e| edit_supplier_id.set(e.value()),
-                        option { value: "", "— без —" }
-                        for (sid, sname) in supplier_options.iter() {
-                            option { value: "{sid}", selected: edit_supplier_id() == *sid, "{sname}" }
-                        }
+                SearchSelect {
+                    label: "Доставчик (търсене)".to_string(),
+                    value: edit_supplier_id,
+                    query: sup_query,
+                    options: supplier_options.clone(),
+                    placeholder: Some("Търси доставчик...".to_string()),
+                    add_label: "Нов доставчик".to_string(),
+                    on_add: move |q: String| {
+                        qs_name.set(q);
+                        qs_err.set(None);
+                        quick_sup_open.set(true);
                     }
                 }
                 div { class: "form-group",
                     label { class: "form-label", "Дата" }
                     input { class: "form-input", r#type: "date", value: "{edit_date}", oninput: move |e| edit_date.set(e.value()) }
+                }
+                div { class: "form-group",
+                    label { class: "form-label", "Валута" }
+                    select {
+                        class: "form-input",
+                        value: "{edit_currency}",
+                        onchange: move |e| edit_currency.set(e.value()),
+                        for code in crate::pages::currencies::CURRENCY_CODES.iter() {
+                            option { value: "{code}", selected: edit_currency() == *code, "{code}" }
+                        }
+                    }
+                }
+                div { class: "form-group",
+                    label { class: "form-label", "Курс (валута за 1 EUR)" }
+                    div { style: "display: flex; gap: 6px;",
+                        input {
+                            class: "form-input",
+                            r#type: "number",
+                            step: "0.0001",
+                            value: "{edit_currency_rate}",
+                            oninput: move |e| edit_currency_rate.set(e.value()),
+                        }
+                        Button { text: "ЕЦБ".to_string(), variant: Some("secondary".to_string()), onclick: on_edit_ecb }
+                    }
                 }
                 div { class: "form-group",
                     label { class: "form-label", "Фактура №" }
@@ -957,6 +1177,124 @@ pub fn Purchases() -> Element {
                         onchange: move |e| edit_kind.set(e.value()),
                         option { value: "purchase", selected: edit_kind() == "purchase", "Доставка" }
                         option { value: "return", selected: edit_kind() == "return", "Връщане към доставчик (отрицателни суми, изтегля наличност)" }
+                    }
+                }
+            }
+            if quick_sup_open() {
+                div { class: "quick-add-panel",
+                    div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;",
+                        strong { "Нов доставчик" }
+                        button { class: "search-chip-clear", r#type: "button", onclick: move |_| quick_sup_open.set(false), "×" }
+                    }
+                    if let Some(e) = qs_err() {
+                        p { style: "color: #e74c3c; font-size: 12px; margin: 0 0 8px;", "{e}" }
+                    }
+                    div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px;",
+                        TextInput { label: "Име".to_string(), value: qs_name, required: true }
+                        TextInput { label: "ЕИК".to_string(), value: qs_eik }
+                        TextInput { label: "ДДС №".to_string(), value: qs_vat }
+                        TextInput { label: "Телефон".to_string(), value: qs_phone }
+                        TextInput { label: "Имейл".to_string(), value: qs_email }
+                        TextInput { label: "Адрес".to_string(), value: qs_address }
+                    }
+                    div { style: "display: flex; gap: 8px; justify-content: flex-end;",
+                        Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| quick_sup_open.set(false) }
+                        Button {
+                            text: if qs_saving() { "Записване...".to_string() } else { "Запази доставчика".to_string() },
+                            variant: Some("success".to_string()),
+                            disabled: Some(qs_saving()),
+                            onclick: on_quick_supplier_save
+                        }
+                    }
+                }
+            }
+            div { style: "margin-top: 12px;",
+                label { class: "form-label", "Добави продукт (търсене по име/баркод/SKU)" }
+                input {
+                    class: "form-input",
+                    value: "{prod_query}",
+                    placeholder: "Търси продукт...",
+                    oninput: move |e| prod_query.set(e.value()),
+                }
+                if !prod_matches.is_empty() {
+                    div { class: "search-dropdown", style: "max-height: 190px;",
+                        for p in prod_matches.iter() {
+                            {
+                                let p_add = p.clone();
+                                let pid = p.id.clone().unwrap_or_default();
+                                let edit_rate = edit_currency_rate().replace(',', ".").parse::<f64>().unwrap_or(1.0);
+                                let edit_rate = if edit_rate.is_finite() && edit_rate > 0.0 { edit_rate } else { 1.0 };
+                                let base = if p.purchase_price > 0.0 { p.purchase_price } else { p.price };
+                                let price_cur = crate::models::round2(base * edit_rate);
+                                rsx! {
+                                    button {
+                                        key: "{pid}",
+                                        r#type: "button",
+                                        class: "search-option",
+                                        onclick: move |_| {
+                                            let p = p_add.clone();
+                                            let base = if p.purchase_price > 0.0 { p.purchase_price } else { p.price };
+                                            let mut ls = edit_lines();
+                                            ls.push(PurchaseLineInput {
+                                                product_id: p.id.clone().unwrap_or_default(),
+                                                name: p.name.clone(),
+                                                barcode: p.barcode.clone(),
+                                                qty: 1.0,
+                                                price: crate::models::round2(base * edit_rate),
+                                                vat_rate: p.vat_rate,
+                                                unit_coeff: 1.0,
+                                            });
+                                            edit_lines.set(ls);
+                                            prod_query.set(String::new());
+                                        },
+                                        div { style: "font-weight: 600;", "{p.name}" }
+                                        div { style: "font-size: 11px; opacity: 0.75;", "{price_cur:.2} {edit_currency}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                button {
+                    r#type: "button",
+                    class: "search-add-btn",
+                    style: "border-radius: 8px; border: 1px dashed #355268; margin-top: 6px;",
+                    onclick: move |_| {
+                        qp_name.set(prod_query().trim().to_string());
+                        qp_err.set(None);
+                        quick_prod_open.set(true);
+                    },
+                    "+ Нов продукт"
+                }
+                if quick_prod_open() {
+                    div { class: "quick-add-panel",
+                        div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;",
+                            strong { "Нов продукт" }
+                            button { class: "search-chip-clear", r#type: "button", onclick: move |_| quick_prod_open.set(false), "×" }
+                        }
+                        if let Some(e) = qp_err() {
+                            p { style: "color: #e74c3c; font-size: 12px; margin: 0 0 8px;", "{e}" }
+                        }
+                        div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px;",
+                            TextInput { label: "Име".to_string(), value: qp_name, required: true }
+                            TextInput { label: "Баркод".to_string(), value: qp_barcode }
+                            TextInput { label: "Доставна цена (EUR, без ДДС)".to_string(), value: qp_purchase_price, required: true }
+                            TextInput { label: "Продажна цена с ДДС (EUR)".to_string(), value: qp_price }
+                            SelectInput {
+                                label: "ДДС ставка".to_string(),
+                                value: qp_vat,
+                                options: crate::models::VAT_RATES.iter().map(|(r, l)| (format!("{}", r), l.to_string())).collect(),
+                            }
+                        }
+                        div { style: "display: flex; gap: 8px; justify-content: flex-end;",
+                            Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| quick_prod_open.set(false) }
+                            Button {
+                                text: if qp_saving() { "Записване...".to_string() } else { "Запази продукта".to_string() },
+                                variant: Some("success".to_string()),
+                                disabled: Some(qp_saving()),
+                                onclick: on_quick_product_save
+                            }
+                        }
                     }
                 }
             }
@@ -1087,6 +1425,8 @@ pub async fn create_return_from_purchase(
     )
     .await
     .map_err(ServerFnError::new)?;
+    let ret_rate = if p.currency_rate.is_finite() && p.currency_rate > 0.0 { p.currency_rate } else { 1.0 };
+    let ret_currency = if p.currency.trim().is_empty() { "EUR".to_string() } else { p.currency.clone() };
     let ls: Vec<PurchaseLineInput> = lines
         .iter()
         .map(|l| PurchaseLineInput {
@@ -1094,7 +1434,7 @@ pub async fn create_return_from_purchase(
             name: l.product_name.clone(),
             barcode: l.barcode.clone(),
             qty: l.qty,
-            price: l.price,
+            price: crate::models::round2(l.price * ret_rate),
             vat_rate: l.vat_rate,
             unit_coeff: if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
         })
@@ -1112,6 +1452,8 @@ pub async fn create_return_from_purchase(
         Some(format!("Връщане по доставка от {}", p.date)),
         ls,
         "return".to_string(),
+        ret_currency,
+        ret_rate,
     )
     .await
 }

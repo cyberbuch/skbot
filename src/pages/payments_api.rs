@@ -20,6 +20,32 @@ async fn open_shift_id(shop_id: &str) -> Result<Option<String>, ServerFnError> {
 }
 
 /// Плащане, разпределено по няколко документа на един клиент (най-старите първи).
+#[cfg(feature = "server")]
+fn name_or_none(s: &str) -> Option<String> {
+    if s.trim().is_empty() { None } else { Some(s.to_string()) }
+}
+
+#[cfg(feature = "server")]
+async fn bank_account_info(
+    id: Option<&str>,
+) -> Result<Option<(String, String, String, String)>, ServerFnError> {
+    use crate::db::query;
+    let Some(id) = id.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let rows = query(
+        "SELECT name, iban, bic FROM ONLY type::record($id)",
+        params! { "id" => id },
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let row = rows.first();
+    let name = row.and_then(|v| v.get("name")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let iban = row.and_then(|v| v.get("iban")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let bic = row.and_then(|v| v.get("bic")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Ok(Some((id.to_string(), name, iban, bic)))
+}
+
 #[server]
 pub async fn record_group_payment(
     user_id: String,
@@ -29,6 +55,7 @@ pub async fn record_group_payment(
     method: String,
     amount: f64,
     note: Option<String>,
+    bank_account_id: Option<String>,
 ) -> Result<u32, ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
@@ -94,6 +121,18 @@ pub async fn record_group_payment(
         "note" => note.clone().filter(|s| !s.trim().is_empty()),
         "user_id" => user_id,
     });
+    let bank_info = bank_account_info(bank_account_id.as_deref()).await?;
+    if let Some((bid, bname, biban, bbic)) = bank_info.clone() {
+        tx_params.push(("bank_account_id".to_string(), bind_ref(&bid)));
+        tx_params.push(("bank_account_name".to_string(), bind_ref(&name_or_none(&bname))));
+        tx_params.push(("bank_account_iban".to_string(), bind_ref(&name_or_none(&biban))));
+        tx_params.push(("bank_account_bic".to_string(), bind_ref(&name_or_none(&bbic))));
+    }
+    let bank_sql = if bank_info.is_some() {
+        ", bank_account_id = type::record($bank_account_id), bank_account_name = $bank_account_name, bank_account_iban = $bank_account_iban, bank_account_bic = $bank_account_bic"
+    } else {
+        ""
+    };
     let mut statements: Vec<String> = Vec::new();
     for (i, sale) in sales.iter().enumerate() {
         if remaining <= 0.0001 {
@@ -108,7 +147,8 @@ pub async fn record_group_payment(
         let status = if new_paid >= sale.total - 0.001 { "paid" } else { "partial" };
         let sid = sale.id.clone().unwrap_or_default();
         statements.push(format!(
-            "CREATE payment SET sale_id = type::record($g{i}_sale_id), customer_id = {cust_sql}, method = $method, amount = $g{i}_amount, note = $note, created_at = time::now()"
+            "CREATE payment SET sale_id = type::record($g{i}_sale_id), customer_id = {cust_sql}, method = $method, amount = $g{i}_amount, note = $note{} , created_at = time::now()",
+            bank_sql
         ));
         statements.push(format!(
             "UPDATE type::record($g{i}_sale_id) SET paid_total = $g{i}_new_paid, payment_status = $g{i}_status"

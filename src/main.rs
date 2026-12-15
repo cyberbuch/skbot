@@ -1,7 +1,9 @@
 use dioxus::prelude::*;
 
 mod auth;
+mod bank_import;
 mod batches;
+mod ecb;
 mod components;
 mod models;
 mod ods;
@@ -36,8 +38,10 @@ macro_rules! params {
 use pages::ai_scan::AiScan;
 use pages::audit::Audit;
 use pages::bank_accounts::BankAccounts;
+use pages::bank_transactions::BankTransactions;
 use pages::categories::Categories;
 use pages::companies::Companies;
+use pages::currencies::Currencies;
 use pages::customers::Customers;
 use pages::dashboard::Dashboard;
 use pages::documents::Documents;
@@ -69,6 +73,7 @@ use pages::tables::Tables;
 use pages::units::Units;
 use pages::users::Users;
 use pages::vat_reports::VatReports;
+use pages::wallets::Wallets;
 
 use auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER, SESSION_TOKEN};
 
@@ -143,6 +148,12 @@ enum Route {
     Audit {},
     #[route("/bank-accounts")]
     BankAccounts {},
+    #[route("/bank-transactions")]
+    BankTransactions {},
+    #[route("/wallets")]
+    Wallets {},
+    #[route("/currencies")]
+    Currencies {},
     #[route("/fiscal")]
     Fiscal {},
     #[end_layout]
@@ -435,6 +446,8 @@ fn AppLayout() -> Element {
                     NavLink { to: "/shifts", label: "Смени" }
                     NavLink { to: "/payments", label: "Разплащания" }
                     NavLink { to: "/supplier-payments", label: "Плащания към доставчици" }
+                    NavLink { to: "/bank-transactions", label: "Банкови транзакции" }
+                    NavLink { to: "/wallets", label: "Портфейли (банки/каси)" }
 
                     div {
                         style: "border-top: 1px solid #34495e; margin: 15px 20px 5px; padding-top: 10px;",
@@ -483,6 +496,7 @@ fn AppLayout() -> Element {
                     NavLink { to: "/settings", label: "Настройки" }
                     NavLink { to: "/audit", label: "Одит журнал" }
                     NavLink { to: "/bank-accounts", label: "Банкови сметки" }
+                    NavLink { to: "/currencies", label: "Валутни курсове" }
                     NavLink { to: "/fiscal", label: "Фискално (Tremol)" }
                 }
 

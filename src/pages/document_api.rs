@@ -76,11 +76,14 @@ pub async fn create_document(
     if lines.is_empty() {
         return Err(ServerFnError::new("Документът няма редове."));
     }
-    let rate = if currency_rate.is_finite() && currency_rate > 0.0 {
-        currency_rate
-    } else {
-        1.0
-    };
+    let (currency, rate) = crate::pages::currencies::resolve_currency_rate(
+        &company_id,
+        &currency,
+        currency_rate,
+        issue_date.as_deref().unwrap_or(""),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
     let is_planning = crate::models::is_planning_doc(&doc_type);
     let is_return = doc_type == "credit_note";
     let kind = if is_planning {

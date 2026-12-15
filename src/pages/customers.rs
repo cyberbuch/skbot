@@ -111,6 +111,47 @@ async fn save_customer(
     Ok(())
 }
 
+#[server]
+pub async fn quick_create_customer(
+    user_id: String,
+    company_id: String,
+    name: String,
+    eik: Option<String>,
+    phone: Option<String>,
+    email: Option<String>,
+    address: Option<String>,
+    mol: Option<String>,
+) -> Result<Customer, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::fetch_one;
+    use crate::server::guard::require_permission;
+    require_permission(&user_id, &company_id, "customers.manage").await?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(ServerFnError::new("Името на клиента е задължително."));
+    }
+    if let Some(eik) = eik.as_deref().filter(|e| !e.trim().is_empty()) {
+        crate::validate::validate_eik(eik).map_err(ServerFnError::new)?;
+    }
+    let customer: Customer = fetch_one(
+        "CREATE customer SET company_id = type::record($company_id), name = $name, eik = $eik, phone = $phone, email = $email, address = $address, mol = $mol, discount_pct = 0, discount_mode = 'pct', is_active = true RETURN AFTER",
+        params! {
+            "company_id" => company_id,
+            "name" => name,
+            "eik" => eik.clone().filter(|s| !s.trim().is_empty()),
+            "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+            "email" => email.clone().filter(|s| !s.trim().is_empty()),
+            "address" => address.clone().filter(|s| !s.trim().is_empty()),
+            "mol" => mol.clone().filter(|s| !s.trim().is_empty()),
+        },
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Неуспешно създаване на клиент."))?;
+    Ok(customer)
+}
+
 #[component]
 pub fn Customers() -> Element {
     let mut tick = use_signal(|| 0u32);

@@ -712,9 +712,11 @@ pub fn AiScan() -> Element {
         }).and_then(|s| s.id.clone());
         error.set(None);
         let sup_for_save = r.supplier_id.clone().or(sup_match);
+        let cur = if r.currency.trim().is_empty() { "EUR".to_string() } else { r.currency.trim().to_uppercase() };
+        let rate = r.currency_rate.replace(',', ".").parse::<f64>().unwrap_or(0.0);
         spawn(async move {
             match crate::pages::purchases::save_purchase(
-                uid, cid, sid, sup_for_save, inv, date, None, lines, "purchase".to_string(),
+                uid, cid, sid, sup_for_save, inv, date, None, lines, "purchase".to_string(), cur, rate,
             ).await {
                 Ok(_) => {
                     notice.set(Some("Доставката е създадена като чернова — проверете „Доставки“.".to_string()));

@@ -1,7 +1,8 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::{SelectInput, TextInput};
-use crate::models::{CustomerAdvance, OutstandingRow, PAYMENT_METHODS};
+use crate::models::{BankAccount, CustomerAdvance, OutstandingRow, PAYMENT_METHODS};
+use crate::pages::bank_accounts::fetch_bank_accounts;
 use crate::pages::customers::fetch_customers;
 use crate::pages::payments_api::{
     apply_advance, fetch_advances, record_advance, record_group_payment,
@@ -56,6 +57,7 @@ pub async fn record_payment(
     method: String,
     amount: f64,
     note: Option<String>,
+    bank_account_id: Option<String>,
 ) -> Result<(), ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
@@ -99,16 +101,26 @@ pub async fn record_payment(
         "partial"
     };
 
+    let bank_rows = match bank_account_id.as_deref().filter(|b| !b.trim().is_empty()) {
+        Some(b) => query(
+            "SELECT name, iban, bic FROM ONLY type::record($b)",
+            params! { "b" => b },
+        )
+        .await
+        .map_err(ServerFnError::new)?,
+        None => vec![],
+    };
+    let bank_row = bank_rows.first();
     let payment = Payment {
         id: None,
         sale_id: sale_id.clone(),
         method: method.clone(),
         amount,
         note,
-        bank_account_id: None,
-        bank_account_name: None,
-        bank_account_iban: None,
-        bank_account_bic: None,
+        bank_account_id: bank_account_id.clone().filter(|b| !b.trim().is_empty()),
+        bank_account_name: bank_row.and_then(|v| v.get("name")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+        bank_account_iban: bank_row.and_then(|v| v.get("iban")).and_then(|v| v.as_str()).map(|s| s.to_string()),
+        bank_account_bic: bank_row.and_then(|v| v.get("bic")).and_then(|v| v.as_str()).map(|s| s.to_string()),
         created_at: None,
     };
     let (cust_sql, mut tx_params) = match sale.customer_id.as_deref().filter(|c| !c.is_empty()) {
@@ -126,10 +138,23 @@ pub async fn record_payment(
         "new_paid" => new_paid,
         "status" => status,
     });
+    let (bank_part, bank_binds) = match &payment.bank_account_id {
+        Some(b) => (
+            ", bank_account_id = type::record($bank_account_id), bank_account_name = $bank_account_name, bank_account_iban = $bank_account_iban, bank_account_bic = $bank_account_bic",
+            params! {
+                "bank_account_id" => b.clone(),
+                "bank_account_name" => payment.bank_account_name.clone(),
+                "bank_account_iban" => payment.bank_account_iban.clone(),
+                "bank_account_bic" => payment.bank_account_bic.clone(),
+            },
+        ),
+        None => ("", params!()),
+    };
+    tx_params.extend(bank_binds);
     let mut statements = vec![
         format!(
-            "CREATE payment SET sale_id = type::record($sale_id), customer_id = {}, method = $method, amount = $amount, note = $note, created_at = time::now()",
-            cust_sql
+            "CREATE payment SET sale_id = type::record($sale_id), customer_id = {}, method = $method, amount = $amount, note = $note{}, created_at = time::now()",
+            cust_sql, bank_part
         ),
         "UPDATE type::record($sale_id) SET paid_total = $new_paid, payment_status = $status".to_string(),
     ];
@@ -310,12 +335,14 @@ pub fn Payments() -> Element {
     let mut pay_row = use_signal(|| None::<OutstandingRow>);
     let mut pay_amount = use_signal(|| String::new());
     let mut pay_method = use_signal(|| "cash".to_string());
+    let mut pay_bank_id = use_signal(|| String::new());
     let mut pay_note = use_signal(|| String::new());
     let mut paying = use_signal(|| false);
     let mut selected = use_signal(Vec::<String>::new);
     let mut group_open = use_signal(|| false);
     let mut group_amount = use_signal(String::new);
     let mut group_method = use_signal(|| "cash".to_string());
+    let mut group_bank_id = use_signal(|| String::new());
     let mut group_note = use_signal(String::new);
     let mut adv_open = use_signal(|| false);
     let mut adv_customer = use_signal(String::new);
@@ -358,6 +385,18 @@ pub fn Payments() -> Element {
         }
     })?;
 
+    let b_user = user_id.clone();
+    let b_company = company_id.clone();
+    let bank_accounts = use_server_future(move || {
+        let _ = tick();
+        let uid = b_user.clone();
+        let cid = b_company.clone();
+        async move {
+            if cid.is_empty() { return Ok(vec![]); }
+            fetch_bank_accounts(uid, cid).await
+        }
+    })?;
+
     let a_user = user_id.clone();
     let a_company = company_id.clone();
     let a_cust = customer_filter();
@@ -387,6 +426,26 @@ pub fn Payments() -> Element {
             .collect(),
         _ => vec![],
     };
+    let bank_list: Vec<BankAccount> = match &*bank_accounts.read() {
+        Some(Ok(list)) => list.iter().filter(|b| b.is_active).cloned().collect(),
+        _ => vec![],
+    };
+    let bank_options: Vec<(String, String)> = bank_list
+        .iter()
+        .map(|b| {
+            let label = match b.iban.as_deref().filter(|i| !i.trim().is_empty()) {
+                Some(iban) => format!("{} — {}", b.name, iban),
+                None => b.name.clone(),
+            };
+            (b.id.clone().unwrap_or_default(), label)
+        })
+        .collect();
+    let default_bank_id = bank_list
+        .iter()
+        .find(|b| b.is_default)
+        .or_else(|| bank_list.first())
+        .and_then(|b| b.id.clone())
+        .unwrap_or_default();
 
     let (today, rows) = match &*data.read() {
         Some(Ok((t, list))) => (t.clone(), list.clone()),
@@ -442,6 +501,7 @@ pub fn Payments() -> Element {
             .unwrap_or(0.0)
     };
 
+    let default_bank_group = default_bank_id.clone();
     let p_user = user_id.clone();
     let p_company = company_id.clone();
     let p_shop = shop_id.clone();
@@ -455,13 +515,15 @@ pub fn Payments() -> Element {
         };
         let amount = pay_amount().replace(',', ".").parse::<f64>().unwrap_or(0.0);
         let method = pay_method();
+        let bank = pay_bank_id();
+        let bank = if method == "bank" && !bank.is_empty() { Some(bank) } else { None };
         let note = pay_note();
         let note = if note.trim().is_empty() { None } else { Some(note) };
         paying.set(true);
         error.set(None);
         spawn(async move {
             let sid = row.id.clone().unwrap_or_default();
-            match record_payment(uid, cid, sid_shop, sid, method, amount, note).await {
+            match record_payment(uid, cid, sid_shop, sid, method, amount, note, bank).await {
                 Ok(()) => {
                     paying.set(false);
                     show_pay.set(false);
@@ -486,11 +548,13 @@ pub fn Payments() -> Element {
         let ids = selected();
         let amount = group_amount().replace(',', ".").parse::<f64>().unwrap_or(0.0);
         let method = group_method();
+        let bank = group_bank_id();
+        let bank = if method == "bank" && !bank.is_empty() { Some(bank) } else { None };
         let note = group_note();
         let note = if note.trim().is_empty() { None } else { Some(note) };
         error.set(None);
         spawn(async move {
-            match record_group_payment(uid, cid, sid_shop, ids, method, amount, note).await {
+            match record_group_payment(uid, cid, sid_shop, ids, method, amount, note, bank).await {
                 Ok(n) => {
                     group_open.set(false);
                     selected.set(vec![]);
@@ -612,6 +676,7 @@ pub fn Payments() -> Element {
                                 onclick: move |_| {
                                     group_amount.set(format!("{:.2}", selected_total));
                                     group_method.set("cash".to_string());
+                                    group_bank_id.set(default_bank_group.clone());
                                     group_note.set(String::new());
                                     error.set(None);
                                     group_open.set(true);
@@ -640,6 +705,7 @@ pub fn Payments() -> Element {
                                             let sid = r.id.clone().unwrap_or_default();
                                             let row = (*r).clone();
                                             let sid_sel = sid.clone();
+                                            let default_bank_row = default_bank_id.clone();
                                             let checked = selected().contains(&sid);
                                             let overdue = r.due_date.as_deref()
                                                 .map(|d| d.len() >= 10 && &d[..10] < today.as_str())
@@ -689,6 +755,7 @@ pub fn Payments() -> Element {
                                                                 pay_row.set(Some(row.clone()));
                                                                 pay_amount.set(format!("{:.2}", row.balance));
                                                                 pay_method.set("cash".to_string());
+                                                                pay_bank_id.set(default_bank_row.clone());
                                                                 pay_note.set(String::new());
                                                                 error.set(None);
                                                                 show_pay.set(true);
@@ -799,6 +866,20 @@ pub fn Payments() -> Element {
                     options: PAYMENT_METHODS.iter().map(|(m, l)| (m.to_string(), l.to_string())).collect(),
                 }
             }
+            if pay_method() == "bank" {
+                div { class: "form-group",
+                    label { class: "form-label", "Банкова сметка (портфейл)" }
+                    select {
+                        class: "form-input",
+                        value: "{pay_bank_id}",
+                        onchange: move |e| pay_bank_id.set(e.value()),
+                        option { value: "", "— изберете сметка —" }
+                        for (bid, blabel) in bank_options.iter() {
+                            option { value: "{bid}", selected: pay_bank_id() == *bid, "{blabel}" }
+                        }
+                    }
+                }
+            }
             TextInput { label: "Бележка".to_string(), value: pay_note }
             div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
                 Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_pay.set(false) }
@@ -823,6 +904,20 @@ pub fn Payments() -> Element {
                     label: "Метод".to_string(),
                     value: group_method,
                     options: PAYMENT_METHODS.iter().map(|(m, l)| (m.to_string(), l.to_string())).collect(),
+                }
+            }
+            if group_method() == "bank" {
+                div { class: "form-group",
+                    label { class: "form-label", "Банкова сметка (портфейл)" }
+                    select {
+                        class: "form-input",
+                        value: "{group_bank_id}",
+                        onchange: move |e| group_bank_id.set(e.value()),
+                        option { value: "", "— изберете сметка —" }
+                        for (bid, blabel) in bank_options.iter() {
+                            option { value: "{bid}", selected: group_bank_id() == *bid, "{blabel}" }
+                        }
+                    }
                 }
             }
             TextInput { label: "Бележка".to_string(), value: group_note }

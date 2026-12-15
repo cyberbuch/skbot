@@ -216,32 +216,38 @@ pub fn Modal(
     /// Max width of the dialog in px (default 600). Wide forms (documents, POS) pass e.g. 1200.
     #[props(default = 600)]
     max_width: u32,
+    /// По-тъмна, по-мека за очите тема за големи форми (фактури, доставки).
+    #[props(default = false)]
+    dark: bool,
     children: Element,
 ) -> Element {
     if !is_open {
         return rsx! {};
     }
+    let panel_class = if dark { "modal-panel modal-panel-dark" } else { "modal-panel" };
 
     rsx! {
         div {
-            style: "position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 1050; display: flex; align-items: center; justify-content: center;",
+            class: "modal-backdrop",
             div {
-                style: "position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.45); backdrop-filter: blur(3px);",
+                class: "modal-backdrop-blur",
                 onclick: move |e| on_close.call(e)
             }
             div {
-                style: "position: relative; background: #ffffff; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.03), 0 10px 20px rgba(0,0,0,0.05), 0 25px 50px rgba(0,0,0,0.1); width: 95%; max-width: {max_width}px; max-height: 90vh; overflow-y: auto; z-index: 1060; border: 1px solid rgba(0,0,0,0.04);",
+                class: "{panel_class}",
+                style: "max-width: {max_width}px;",
                 div {
-                    style: "padding: 20px 24px; border-bottom: 1px solid rgba(0,0,0,0.05); display: flex; justify-content: space-between; align-items: center;",
-                    h4 { style: "margin: 0; color: #1a252f; font-weight: 600;", "{title}" }
+                    class: "modal-header",
+                    h4 { class: "modal-title", "{title}" }
                     button {
-                        style: "background: none; border: none; font-size: 24px; cursor: pointer; color: #95a5a6; line-height: 1; padding: 0; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; border-radius: 6px; transition: all 0.15s ease;",
+                        class: "modal-close",
+                        r#type: "button",
                         onclick: move |e| on_close.call(e),
                         "×"
                     }
                 }
                 div {
-                    style: "padding: 24px;",
+                    class: "modal-body",
                     {children}
                 }
             }

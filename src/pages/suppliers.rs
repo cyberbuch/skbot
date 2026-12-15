@@ -80,6 +80,50 @@ async fn save_supplier(
     Ok(())
 }
 
+#[server]
+pub async fn quick_create_supplier(
+    user_id: String,
+    company_id: String,
+    name: String,
+    eik: Option<String>,
+    vat_number: Option<String>,
+    phone: Option<String>,
+    email: Option<String>,
+    address: Option<String>,
+) -> Result<Supplier, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::fetch_one;
+    use crate::server::guard::require_permission;
+    require_permission(&user_id, &company_id, "suppliers.manage").await?;
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        return Err(ServerFnError::new("Името на доставчика е задължително."));
+    }
+    if let Some(eik) = eik.as_deref().filter(|e| !e.trim().is_empty()) {
+        crate::validate::validate_eik(eik).map_err(ServerFnError::new)?;
+    }
+    if let Some(vat) = &vat_number {
+        crate::validate::validate_vat_number(vat).map_err(ServerFnError::new)?;
+    }
+    let supplier: Supplier = fetch_one(
+        "CREATE supplier SET company_id = type::record($company_id), name = $name, eik = $eik, vat_number = $vat_number, phone = $phone, email = $email, address = $address, is_active = true RETURN AFTER",
+        params! {
+            "company_id" => company_id,
+            "name" => name,
+            "eik" => eik.clone().filter(|s| !s.trim().is_empty()),
+            "vat_number" => vat_number.clone().filter(|s| !s.trim().is_empty()),
+            "phone" => phone.clone().filter(|s| !s.trim().is_empty()),
+            "email" => email.clone().filter(|s| !s.trim().is_empty()),
+            "address" => address.clone().filter(|s| !s.trim().is_empty()),
+        },
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Неуспешно създаване на доставчик."))?;
+    Ok(supplier)
+}
+
 #[component]
 pub fn Suppliers() -> Element {
     let mut tick = use_signal(|| 0u32);

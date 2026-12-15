@@ -19,6 +19,11 @@ License: **BSD-3-Clause** — see [LICENSE](LICENSE).
   & permissions. Hierarchy: company → group → shop → register → shift.
 - **Sessions & audit**: server-side sessions (30-day sliding TTL, revocable),
   bcrypt password hashes, audit journal page (`/audit`).
+- **Currency rates (ECB)**: `/currencies` page with daily, last-90-days,
+  monthly and arbitrary historical range imports from ECB (SDMX CSV, chunked
+  in <= 90-day intervals so older periods work), stored per company/date;
+  document invoices and foreign-currency deliveries automatically use the
+  ECB rate for the document date (EUR base, BGN fixed 1.95583).
 - **Catalog**: categories, units (with UN/ECE Rec 20 UBL/Peppol unit codes),
   products (barcode, VAT, gross prices),
   customers, suppliers. **Price lists**: multiple named lists per company, one
@@ -34,13 +39,23 @@ License: **BSD-3-Clause** — see [LICENSE](LICENSE).
   payments, **group payments** across several documents of one customer and
   **customer advances** applied to documents; due dates and overdue tracking;
   supplier payments for received purchases. Cash receipts outside the current
-  shift feed the shift cash book (X/Z). Methods: cash, card, bank, voucher.
+  shift feed the shift cash book (X/Z). Methods: cash, card, bank, voucher;
+  bank payments can select any of the company's multiple bank accounts.
+- **Portfolios & bank transactions**: `/wallets` unifies bank accounts and cash
+  registers as portfolios (wallets); `/bank-transactions` imports bank
+  statements (Postbank XML, UniCredit XML, OBB XML/TXT, CSV/TSV) per bank
+  account with duplicate protection and lets you link incoming transfers to
+  customer sales or outgoing payments to supplier deliveries, recording the
+  payment and marking the bank transaction as matched (not full double-entry
+  accounting — focused on who was paid and for which document).
 - **AI scan**: turn a photo, PDF or UBL XML of a purchase invoice into a draft
   delivery (Mistral OCR + chat); the supplier is resolved by EIK/name or via VIES,
   and recognised descriptions bind to products (self-learning). API key in Settings.
 - **Purchases**: manual scanner/phone receiving and editable drafts; lines can
   be received in packages (second unit coefficient) — stock is added in base
-  units; serial numbers are entered when receiving serial-tracked products.
+  units; serial numbers are entered when receiving serial-tracked products;
+  deliveries can be in foreign currency with automatic ECB rate conversion
+  (amounts kept in EUR, displayed in document currency).
 - **Documents**: manual issue of sales, invoices, credit/debit notes (not only
   from the POS), **proforma** (draft — no stock movement, not a tax document,
   copyable to an invoice), per-document **currency + exchange rate** and **tax
