@@ -1,7 +1,7 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
 use crate::components::forms::TextInput;
-use crate::models::{Batch, SerialItem, StockMove, StockRow};
+use crate::models::{Batch, ExpiryAlert, SerialItem, StockMove, StockRow};
 use crate::pages::purchases::create_restock_order;
 use crate::params;
 use dioxus::prelude::*;
@@ -208,6 +208,41 @@ pub fn Stock() -> Element {
         }
     })?;
 
+    let loc_user = user_id.clone();
+    let loc_company = company_id.clone();
+    let loc_shop = shop_id.clone();
+    let stock_locations = use_server_future(move || {
+        let uid = loc_user.clone();
+        let cid = loc_company.clone();
+        let sid = loc_shop.clone();
+        async move {
+            if cid.is_empty() || sid.is_empty() { return Ok(vec![]); }
+            crate::pages::locations::fetch_locations(uid, cid, sid).await
+        }
+    })?;
+    let location_options: Vec<(String, String)> = match &*stock_locations.read() {
+        Some(Ok(list)) => list.iter().filter(|l| l.is_active).map(|l| (l.id.clone().unwrap_or_default(), format!("{} — {}", l.code, l.name))).collect(),
+        _ => vec![],
+    };
+
+    let al_user = user_id.clone();
+    let al_company = company_id.clone();
+    let al_shop = shop_id.clone();
+    let expiry_alerts = use_server_future(move || {
+        let _ = tick();
+        let uid = al_user.clone();
+        let cid = al_company.clone();
+        let sid = al_shop.clone();
+        async move {
+            if cid.is_empty() || sid.is_empty() { return Ok(vec![]); }
+            fetch_expiry_alerts(uid, cid, sid).await
+        }
+    })?;
+    let alert_list: Vec<ExpiryAlert> = match &*expiry_alerts.read() {
+        Some(Ok(list)) => list.clone(),
+        _ => vec![],
+    };
+
     let shop_options: Vec<(String, String)> = match &*shops.read() {
         Some(Ok(list)) => list.iter().filter(|s| s.is_active && s.id.as_deref() != Some(shop_id.as_str())).map(|s| (s.id.clone().unwrap_or_default(), s.name.clone())).collect(),
         _ => vec![],
@@ -261,15 +296,14 @@ pub fn Stock() -> Element {
         });
     };
 
-    let sb_user = user_id.clone();
-    let sb_company = company_id.clone();
-    let mut on_save_expiry = move |id: String, expiry: String| {
-        let uid = sb_user.clone();
-        let cid = sb_company.clone();
-        let exp = if expiry.trim().is_empty() { None } else { Some(expiry) };
+    let sb2_user = user_id.clone();
+    let sb2_company = company_id.clone();
+    let on_save_batch = move |id: String, lot: Option<String>, exp: Option<String>, loc: Option<String>, status: String| {
+        let uid = sb2_user.clone();
+        let cid = sb2_company.clone();
         error.set(None);
         spawn(async move {
-            match save_batch_expiry(uid, cid, id, exp).await {
+            match save_batch_details(uid, cid, id, lot, exp, loc, status).await {
                 Ok(()) => tick += 1,
                 Err(e) => error.set(Some(e.to_string())),
             }
@@ -339,6 +373,32 @@ pub fn Stock() -> Element {
 
     rsx! {
         h1 { "Наличности" }
+        if !alert_list.is_empty() {
+            Card { title: Some("Срокове на годност — изтекли и изтичащи партиди".to_string()),
+                div { style: "overflow-x: auto;",
+                    table { class: "table",
+                        thead { tr { th { "Статус" } th { "Продукт" } th { "Лот" } th { "Срок" } th { "Количество" } th { "Локация" } } }
+                        tbody {
+                            for a in alert_list.iter() {
+                                tr { key: "{a.id}",
+                                    td {
+                                        span {
+                                            style: if a.level == "expired" { "background:#e74c3c;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;" } else { "background:#f39c12;color:#fff;border-radius:4px;padding:2px 8px;font-size:11px;" },
+                                            if a.level == "expired" { "Изтекла" } else { "Изтичаща" }
+                                        }
+                                    }
+                                    td { "{a.product_name}" }
+                                    td { "{a.lot_number}" }
+                                    td { "{a.expiry_date}" }
+                                    td { "{a.qty:.3}" }
+                                    td { "{a.location_name}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let Some(err) = error() {
             Alert { message: err, alert_type: Some("danger".to_string()) }
         }
@@ -491,19 +551,32 @@ pub fn Stock() -> Element {
                                 div { style: "overflow-x: auto;",
                                     table { class: "table",
                                         thead { tr {
-                                            th { "Продукт" } th { "Остатък" } th { "Доставна (нетно)" } th { "Срок на годност" } th { "Вид" }
+                                            th { "Продукт" } th { "Остатък" } th { "Доставна (нетно)" } th { "Партида/Лот" } th { "Срок на годност" } th { "Локация" } th { "Статус" } th { "Вид" }
                                         } }
                                         tbody {
                                             for b in list.iter() {
                                                 {
                                                     let bid = b.id.clone().unwrap_or_default();
-                                                    let pid = bid.clone();
-                                                    let mut on_exp = on_save_expiry.clone();
                                                     let kind_label = match b.kind.as_str() {
                                                         "purchase" => "доставка",
                                                         "return" => "връщане",
+                                                        "transfer" => "трансфер",
                                                         _ => "корекция",
                                                     };
+                                                    let status = if b.status.is_empty() { "available".to_string() } else { b.status.clone() };
+                                                    let b_lot = b.lot_number.clone();
+                                                    let b_exp = b.expiry_date.clone();
+                                                    let b_loc = b.location_id.clone();
+                                                    let b_st = status.clone();
+                                                    let (_lot1, exp1, loc1, st1) = (b_lot.clone(), b_exp.clone(), b_loc.clone(), b_st.clone());
+                                                    let (lot2, _exp2, loc2, st2) = (b_lot.clone(), b_exp.clone(), b_loc.clone(), b_st.clone());
+                                                    let (lot3, exp3, _loc3, st3) = (b_lot.clone(), b_exp.clone(), b_loc.clone(), b_st.clone());
+                                                    let (lot4, exp4, loc4, _st4) = (b_lot.clone(), b_exp.clone(), b_loc.clone(), b_st.clone());
+                                                    let mut save_lot = on_save_batch.clone();
+                                                    let mut save_exp = on_save_batch.clone();
+                                                    let mut save_loc = on_save_batch.clone();
+                                                    let mut save_st = on_save_batch.clone();
+                                                    let (id_lot, id_exp, id_loc, id_st) = (bid.clone(), bid.clone(), bid.clone(), bid.clone());
                                                     rsx! {
                                                         tr { key: "{bid}",
                                                             td { "{b.product_name.clone().unwrap_or_default()}" }
@@ -512,10 +585,55 @@ pub fn Stock() -> Element {
                                                             td {
                                                                 input {
                                                                     class: "form-input",
-                                                                    style: "width: 150px;",
+                                                                    style: "width: 110px;",
+                                                                    placeholder: "лот",
+                                                                    value: "{b.lot_number.clone().unwrap_or_default()}",
+                                                                    onchange: move |e| {
+                                                                        let v = e.value();
+                                                                        save_lot(id_lot.clone(), if v.trim().is_empty() { None } else { Some(v) }, exp1.clone(), loc1.clone(), st1.clone());
+                                                                    },
+                                                                }
+                                                            }
+                                                            td {
+                                                                input {
+                                                                    class: "form-input",
+                                                                    style: "width: 140px;",
                                                                     r#type: "date",
                                                                     value: "{b.expiry_date.clone().unwrap_or_default()}",
-                                                                    onchange: move |e| on_exp(pid.clone(), e.value()),
+                                                                    onchange: move |e| {
+                                                                        let v = e.value();
+                                                                        save_exp(id_exp.clone(), lot2.clone(), if v.trim().is_empty() { None } else { Some(v) }, loc2.clone(), st2.clone());
+                                                                    },
+                                                                }
+                                                            }
+                                                            td {
+                                                                select {
+                                                                    class: "form-input",
+                                                                    style: "width: 140px;",
+                                                                    value: "{b.location_id.clone().unwrap_or_default()}",
+                                                                    onchange: move |e| {
+                                                                        let v = e.value();
+                                                                        save_loc(id_loc.clone(), lot3.clone(), exp3.clone(), if v.trim().is_empty() { None } else { Some(v) }, st3.clone());
+                                                                    },
+                                                                    option { value: "", selected: b.location_id.is_none(), "—" }
+                                                                    for (lid, lname) in location_options.clone() {
+                                                                        option { value: "{lid}", selected: b.location_id.as_deref() == Some(lid.as_str()), "{lname}" }
+                                                                    }
+                                                                }
+                                                            }
+                                                            td {
+                                                                select {
+                                                                    class: "form-input",
+                                                                    style: "width: 125px;",
+                                                                    value: "{status}",
+                                                                    onchange: move |e| {
+                                                                        save_st(id_st.clone(), lot4.clone(), exp4.clone(), loc4.clone(), e.value());
+                                                                    },
+                                                                    option { value: "available", selected: status == "available", "Налична" }
+                                                                    option { value: "quarantine", selected: status == "quarantine", "Карантина" }
+                                                                    option { value: "blocked", selected: status == "blocked", "Блокирана" }
+                                                                    option { value: "expired", selected: status == "expired", "Изтекла" }
+                                                                    option { value: "damaged", selected: status == "damaged", "Бракувана" }
                                                                 }
                                                             }
                                                             td { "{kind_label}" }
@@ -789,27 +907,64 @@ pub async fn batch_consume_statements(
     if !qty.is_finite() || qty <= 0.0 {
         return Ok((vec![], 0.0, params!()));
     }
-    let method = fetch_batch_method(user_id.clone(), company_id.clone()).await?;
+    let mut method = fetch_batch_method(user_id.clone(), company_id.clone()).await?;
     if method == "manual" {
         return Ok((vec![], 0.0, params!()));
     }
+    let prod_rows = query(
+        "SELECT track_expiry FROM ONLY type::record($product_id)",
+        params!(product_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let track_expiry = prod_rows.first().and_then(|v| v.get("track_expiry")).and_then(|v| v.as_bool()).unwrap_or(false);
+    method = crate::batches::effective_method(&method, track_expiry).to_string();
+    let block_rows = query(
+        "SELECT VALUE value FROM setting WHERE company_id = type::record($company_id) AND key = 'block_expired_sales' LIMIT 1",
+        params!(company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let block_expired = block_rows
+        .first()
+        .and_then(|v| v.as_str())
+        .map(|v| v != "0" && v != "false")
+        .unwrap_or(true);
+    let today = crate::models::sofia_today();
     let rows = query(
-        "SELECT id, qty, expiry_date, created_at FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND product_id = type::record($product_id) AND qty > 0 ORDER BY created_at ASC",
+        "SELECT id, qty, expiry_date, lot_number, location_id, status, created_at FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND product_id = type::record($product_id) AND qty > 0 ORDER BY created_at ASC",
         params!(company_id, shop_id, product_id),
     )
     .await
     .map_err(ServerFnError::new)?;
-    let batches: Vec<BatchRef> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| BatchRef {
-            id: r.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+    let mut info: std::collections::HashMap<String, (Option<String>, Option<String>, Option<String>)> = std::collections::HashMap::new();
+    let mut batches: Vec<BatchRef> = vec![];
+    for (i, r) in rows.iter().enumerate() {
+        let bid = r.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let status = r.get("status").and_then(|v| v.as_str()).unwrap_or("available");
+        let expiry = r.get("expiry_date").and_then(|v| v.as_str()).map(|s| s.to_string());
+        if !crate::batches::batch_usable(status, expiry.as_deref(), &today, block_expired) {
+            continue;
+        }
+        let lot = r.get("lot_number").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let loc = r.get("location_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+        info.insert(bid.clone(), (lot, expiry.clone(), loc));
+        batches.push(BatchRef {
+            id: bid,
             qty: r.get("qty").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            expiry: r.get("expiry_date").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            expiry,
             seq: i as i64,
-        })
-        .collect();
+        });
+    }
     let plan = plan_allocation(batches, qty, &method);
+    let allocated_total: f64 = plan.iter().map(|(_, t)| *t).sum();
+    if track_expiry && block_expired && allocated_total + 0.0001 < qty {
+        let available = crate::models::round2(allocated_total).abs();
+        return Err(ServerFnError::new(format!(
+            "Недостатъчна неистекла наличност за продукта (налични {:.3} от {:.3}).",
+            available, qty
+        )));
+    }
     let mut stmts = vec![];
     let mut binds: crate::db_helpers::Params = vec![
         (format!("{prefix}_company_id"), bind_ref(&company_id)),
@@ -820,14 +975,18 @@ pub async fn batch_consume_statements(
     ];
     let mut allocated = 0.0f64;
     for (i, (bid, take)) in plan.iter().enumerate() {
+        let (lot, expiry, loc) = info.get(bid).cloned().unwrap_or((None, None, None));
         stmts.push(format!(
             "UPDATE type::record(${prefix}_b{i}_bid) SET qty = qty - ${prefix}_b{i}_take"
         ));
         stmts.push(format!(
-            "CREATE stock_move SET company_id = type::record(${prefix}_company_id), shop_id = type::record(${prefix}_shop_id), product_id = type::record(${prefix}_product_id), qty = -${prefix}_b{i}_take, kind = ${prefix}_kind, ref_id = {ref_expr}, batch_id = type::record(${prefix}_b{i}_bid), user_id = type::record(${prefix}_user_id), created_at = time::now()"
+            "CREATE stock_move SET company_id = type::record(${prefix}_company_id), shop_id = type::record(${prefix}_shop_id), product_id = type::record(${prefix}_product_id), qty = -${prefix}_b{i}_take, kind = ${prefix}_kind, ref_id = {ref_expr}, batch_id = type::record(${prefix}_b{i}_bid), lot_number = ${prefix}_b{i}_lot, expiry_date = ${prefix}_b{i}_expiry, location_id = ${prefix}_b{i}_loc, user_id = type::record(${prefix}_user_id), created_at = time::now()"
         ));
         binds.push((format!("{prefix}_b{i}_bid"), bind_ref(bid)));
         binds.push((format!("{prefix}_b{i}_take"), bind_ref(take)));
+        binds.push((format!("{prefix}_b{i}_lot"), bind_ref(&lot)));
+        binds.push((format!("{prefix}_b{i}_expiry"), bind_ref(&expiry)));
+        binds.push((format!("{prefix}_b{i}_loc"), bind_ref(&loc)));
         allocated += take;
     }
     Ok((stmts, crate::models::round2(allocated), binds))
@@ -880,7 +1039,7 @@ pub async fn batch_restock_statements(
         }
         None => {
             stmts.push(format!(
-                "LET $b = (CREATE batch SET company_id = type::record(${prefix}_company_id), shop_id = type::record(${prefix}_shop_id), product_id = type::record(${prefix}_product_id), qty = ${prefix}_qty, purchase_price = 0, kind = ${prefix}_kind, created_at = time::now() RETURN AFTER)[0].id"
+                "LET $b = (CREATE batch SET company_id = type::record(${prefix}_company_id), shop_id = type::record(${prefix}_shop_id), product_id = type::record(${prefix}_product_id), qty = ${prefix}_qty, purchase_price = 0, status = 'available', kind = ${prefix}_kind, created_at = time::now() RETURN AFTER)[0].id"
             ));
             "$b".to_string()
         }
@@ -904,11 +1063,55 @@ pub async fn fetch_batches(
 
     require_member(&user_id, &company_id).await?;
     fetch_all(
-        "SELECT *, product_id.name AS product_name FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND qty > 0 ORDER BY created_at ASC",
+        "SELECT *, product_id.name AS product_name, location_id.name AS location_name FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND qty > 0 ORDER BY created_at ASC",
         params!(company_id, shop_id),
     )
     .await
     .map_err(ServerFnError::new)
+}
+
+#[server]
+async fn fetch_expiry_alerts(
+    user_id: String,
+    company_id: String,
+    shop_id: String,
+) -> Result<Vec<ExpiryAlert>, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::query;
+    use crate::server::guard::require_member;
+    require_member(&user_id, &company_id).await?;
+    let rows = query(
+        "SELECT *, product_id.name AS product_name, product_id.min_expiry_days AS warn_days, location_id.name AS location_name FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($shop_id) AND qty > 0 AND expiry_date != NONE ORDER BY expiry_date ASC LIMIT 300",
+        params! { "company_id" => company_id, "shop_id" => shop_id },
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let today = crate::models::sofia_today();
+    let mut out = vec![];
+    for r in rows {
+        let expiry = r.get("expiry_date").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if expiry.len() != 10 { continue; }
+        let warn = r.get("warn_days").and_then(|v| v.as_f64()).filter(|v| *v > 0.0).unwrap_or(30.0) as i64;
+        let (level, days_left) = if expiry.as_str() < today.as_str() {
+            ("expired", -1)
+        } else if expiry.as_str() <= crate::models::add_days_to_date(&today, warn).as_str() {
+            ("expiring", 1)
+        } else {
+            continue;
+        };
+        out.push(ExpiryAlert {
+            id: r.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            product_name: r.get("product_name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            lot_number: r.get("lot_number").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            expiry_date: expiry,
+            qty: r.get("qty").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            level: level.to_string(),
+            days_left,
+            location_name: r.get("location_name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        });
+    }
+    Ok(out)
 }
 
 #[server]
@@ -929,6 +1132,74 @@ pub async fn save_batch_expiry(
         params! {
             "id" => id,
             "expiry_date" => expiry_date.clone().filter(|s| !s.trim().is_empty()),
+        },
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    Ok(())
+}
+
+#[server]
+#[allow(clippy::too_many_arguments)]
+pub async fn save_batch_details(
+    user_id: String,
+    company_id: String,
+    id: String,
+    lot_number: Option<String>,
+    expiry_date: Option<String>,
+    location_id: Option<String>,
+    status: String,
+) -> Result<(), ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::query;
+    use crate::server::guard::require_permission;
+
+    require_permission(&user_id, &company_id, "stock.manage").await?;
+    let status = status.trim().to_string();
+    if !matches!(status.as_str(), "available" | "quarantine" | "blocked" | "expired" | "damaged") {
+        return Err(ServerFnError::new("Невалиден статус на партида."));
+    }
+    let lot = lot_number.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let exp = expiry_date.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(ex) = exp.as_deref() {
+        if !crate::contracts::valid_date(ex) {
+            return Err(ServerFnError::new("Невалиден срок на годност (ГГГГ-ММ-ДД)."));
+        }
+    }
+    let loc = location_id.map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    if let Some(lid) = loc.as_deref() {
+        let rows = query(
+            "SELECT shop_id FROM ONLY type::record($lid)",
+            params! { "lid" => lid.to_string() },
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+        let batch_shop = query(
+            "SELECT shop_id FROM ONLY type::record($id)",
+            params! { "id" => id.to_string() },
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+        let loc_shop = rows.first().and_then(|v| v.get("shop_id")).and_then(|v| v.as_str()).unwrap_or("");
+        let shop_ok = batch_shop.first().and_then(|v| v.get("shop_id")).and_then(|v| v.as_str()) == Some(loc_shop);
+        if !shop_ok {
+            return Err(ServerFnError::new("Локацията е от друг обект."));
+        }
+    }
+    let loc_expr = if loc.is_some() {
+        "type::record($location_id)"
+    } else {
+        "NONE"
+    };
+    query(
+        &format!("UPDATE type::record($id) SET lot_number = $lot_number, expiry_date = $expiry_date, location_id = {}, status = $status", loc_expr),
+        params! {
+            "id" => id,
+            "lot_number" => lot,
+            "expiry_date" => exp,
+            "location_id" => loc,
+            "status" => status,
         },
     )
     .await
@@ -1061,7 +1332,7 @@ pub async fn transfer_stock(
 
     // План за консумация от партидите на източника (fifo) + средна доставна цена.
     let brows = query(
-        "SELECT id, qty, expiry_date, purchase_price, created_at FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($from_shop) AND product_id = type::record($product_id) AND qty > 0 ORDER BY created_at ASC",
+        "SELECT id, qty, expiry_date, lot_number, purchase_price, created_at FROM batch WHERE company_id = type::record($company_id) AND shop_id = type::record($from_shop) AND product_id = type::record($product_id) AND qty > 0 ORDER BY created_at ASC",
         params!(company_id, from_shop, product_id),
     )
     .await
@@ -1075,6 +1346,14 @@ pub async fn transfer_stock(
     let price_of: std::collections::HashMap<String, f64> = brows.iter().map(|r| (
         r.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
         r.get("purchase_price").and_then(|v| v.as_f64()).unwrap_or(0.0),
+    )).collect();
+    let expiry_of: std::collections::HashMap<String, Option<String>> = brows.iter().map(|r| (
+        r.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+        r.get("expiry_date").and_then(|v| v.as_str()).map(|s| s.to_string()),
+    )).collect();
+    let lot_of: std::collections::HashMap<String, Option<String>> = brows.iter().map(|r| (
+        r.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+        r.get("lot_number").and_then(|v| v.as_str()).map(|s| s.to_string()),
     )).collect();
     let plan = plan_allocation(batches, qty, "fifo");
     let allocated: f64 = plan.iter().map(|(_, t)| *t).sum();
@@ -1119,12 +1398,31 @@ pub async fn transfer_stock(
             "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($from_shop), product_id = type::record($product_id), qty = -$rem, kind = 'transfer_out', ref_id = $t, user_id = type::record($user_id), created_at = time::now()".to_string(),
         );
     }
-    statements.push(
-        "LET $b = (CREATE batch SET company_id = type::record($company_id), shop_id = type::record($to_shop), product_id = type::record($product_id), qty = $qty, purchase_price = $avg_cost, kind = 'transfer', created_at = time::now() RETURN AFTER)[0].id".to_string(),
-    );
-    statements.push(
-        "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($to_shop), product_id = type::record($product_id), qty = $qty, kind = 'transfer_in', ref_id = $t, batch_id = $b, user_id = type::record($user_id), created_at = time::now()".to_string(),
-    );
+    for (i, (bid, take)) in plan.iter().enumerate() {
+        let exp = expiry_of.get(bid).cloned().flatten();
+        let lot = lot_of.get(bid).cloned().flatten();
+        let unit_cost = price_of.get(bid).copied().unwrap_or(0.0);
+        binds.push((format!("dest{i}_take"), bind_ref(take)));
+        binds.push((format!("dest{i}_cost"), bind_ref(&unit_cost)));
+        binds.push((format!("dest{i}_exp"), bind_ref(&exp)));
+        binds.push((format!("dest{i}_lot"), bind_ref(&lot)));
+        statements.push(format!(
+            "LET $d{i} = (CREATE batch SET company_id = type::record($company_id), shop_id = type::record($to_shop), product_id = type::record($product_id), qty = $dest{i}_take, purchase_price = $dest{i}_cost, expiry_date = $dest{i}_exp, lot_number = $dest{i}_lot, status = 'available', kind = 'transfer', created_at = time::now() RETURN AFTER)[0].id"
+        ));
+        statements.push(format!(
+            "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($to_shop), product_id = type::record($product_id), qty = $dest{i}_take, kind = 'transfer_in', ref_id = $t, batch_id = $d{i}, lot_number = $dest{i}_lot, expiry_date = $dest{i}_exp, user_id = type::record($user_id), created_at = time::now()"
+        ));
+    }
+    let rem_plan = crate::models::round2(qty - allocated);
+    if rem_plan > 0.0001 {
+        binds.push(("dest_rem".to_string(), bind_ref(&rem_plan)));
+        statements.push(
+            "LET $drem = (CREATE batch SET company_id = type::record($company_id), shop_id = type::record($to_shop), product_id = type::record($product_id), qty = $dest_rem, purchase_price = $avg_cost, status = 'available', kind = 'transfer', created_at = time::now() RETURN AFTER)[0].id".to_string(),
+        );
+        statements.push(
+            "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($to_shop), product_id = type::record($product_id), qty = $dest_rem, kind = 'transfer_in', ref_id = $t, batch_id = $drem, user_id = type::record($user_id), created_at = time::now()".to_string(),
+        );
+    }
     transaction_multi(statements, binds).await.map_err(ServerFnError::new)?;
     Ok(())
 }

@@ -698,6 +698,9 @@ pub fn AiScan() -> Element {
                 price: f(&l.unit_price),
                 vat_rate: f(&l.vat_rate),
                 unit_coeff: 1.0,
+                lot_number: None,
+                expiry_date: None,
+                location_id: None,
             });
         }
         let date = if r.issue_date.len() == 10 { r.issue_date.clone() } else { crate::models::sofia_today() };

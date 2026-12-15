@@ -62,7 +62,7 @@ pub async fn fetch_purchase_detail(user_id: String, company_id: String, id: Stri
     .map_err(ServerFnError::new)?
     .ok_or_else(|| ServerFnError::new("Доставката не е намерена."))?;
     let lines = fetch_all(
-        "SELECT *, product_id.barcode AS barcode FROM purchase_line WHERE purchase_id = type::record($id)",
+        "SELECT *, product_id.barcode AS barcode, location_id.name AS location_name FROM purchase_line WHERE purchase_id = type::record($id)",
         params!(id),
     )
     .await
@@ -133,6 +133,11 @@ pub async fn save_purchase(
         if !l.qty.is_finite() || l.qty <= 0.0 || !l.price.is_finite() || l.price < 0.0 {
             return Err(ServerFnError::new("Невалидно количество или цена."));
         }
+        if let Some(ex) = l.expiry_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !crate::contracts::valid_date(ex) {
+                return Err(ServerFnError::new("Невалиден срок на годност (ГГГГ-ММ-ДД)."));
+            }
+        }
         let price_eur = crate::models::round2(l.price / rate);
         let net = crate::models::round2(l.qty * price_eur);
         total += net;
@@ -182,8 +187,17 @@ pub async fn save_purchase(
             format!("type::record($l{j}_product_id)")
         };
         let unit_coeff = if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 };
+        let lot = l.lot_number.clone().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let expiry = l.expiry_date.clone().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let loc = l.location_id.clone().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let loc_expr = if loc.is_some() {
+            tx_params.push((format!("l{j}_location_id"), bind_ref(&loc)));
+            format!("type::record($l{j}_location_id)")
+        } else {
+            "NONE".to_string()
+        };
         statements.push(format!(
-            "CREATE purchase_line SET purchase_id = $p, product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, price = $l{j}_price, vat_rate = $l{j}_vat_rate, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff"
+            "CREATE purchase_line SET purchase_id = $p, product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, price = $l{j}_price, vat_rate = $l{j}_vat_rate, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, lot_number = $l{j}_lot, expiry_date = $l{j}_expiry, location_id = {loc_expr}"
         ));
         tx_params.push((format!("l{j}_name"), bind_ref(&l.name)));
         tx_params.push((format!("l{j}_qty"), bind_ref(&l.qty)));
@@ -191,6 +205,8 @@ pub async fn save_purchase(
         tx_params.push((format!("l{j}_vat_rate"), bind_ref(&l.vat_rate)));
         tx_params.push((format!("l{j}_total"), bind_ref(&net)));
         tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&unit_coeff)));
+        tx_params.push((format!("l{j}_lot"), bind_ref(&lot)));
+        tx_params.push((format!("l{j}_expiry"), bind_ref(&expiry)));
     }
     statements.push("SELECT VALUE id FROM ONLY $p".to_string());
 
@@ -249,6 +265,9 @@ pub async fn create_restock_order(
         price: prod.purchase_price,
         vat_rate: prod.vat_rate,
         unit_coeff: 1.0,
+        lot_number: None,
+        expiry_date: None,
+        location_id: None,
     };
     save_purchase(
         __sess_token.clone(),
@@ -374,7 +393,7 @@ pub async fn receive_purchase(
             None => continue,
         };
         let prod = query(
-            "SELECT track_stock, is_service, track_serial, warranty_months, service_companies FROM ONLY type::record($pid)",
+            "SELECT track_stock, is_service, track_serial, track_expiry, track_lot, warranty_months, service_companies FROM ONLY type::record($pid)",
             params! { "pid" => pid },
         )
         .await
@@ -385,6 +404,22 @@ pub async fn receive_purchase(
             continue;
         }
         let track_serial = prod.first().and_then(|v| v.get("track_serial")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let track_expiry = prod.first().and_then(|v| v.get("track_expiry")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let track_lot = prod.first().and_then(|v| v.get("track_lot")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let lot_number = line.lot_number.clone().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let expiry_date = line.expiry_date.clone().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        if track_expiry && expiry_date.is_none() {
+            return Err(ServerFnError::new(format!("Въведете срок на годност за „{}“.", line.product_name)));
+        }
+        if track_lot && lot_number.is_none() {
+            return Err(ServerFnError::new(format!("Въведете партиден/лотов номер за „{}“.", line.product_name)));
+        }
+        if let Some(ex) = expiry_date.as_deref() {
+            if !crate::contracts::valid_date(ex) {
+                return Err(ServerFnError::new("Невалиден срок на годност (ГГГГ-ММ-ДД)."));
+            }
+        }
+        let location_id = line.location_id.clone().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let warranty_months = prod.first().and_then(|v| v.get("warranty_months")).and_then(|v| v.as_f64()).unwrap_or(0.0);
         let service_companies = prod.first().and_then(|v| v.get("service_companies")).and_then(|v| v.as_str()).map(|s| s.to_string());
         let line_id = line.id.clone().unwrap_or_default();
@@ -478,11 +513,19 @@ pub async fn receive_purchase(
             tx_params.push((format!("r{k}_base_qty"), bind_ref(&base_qty)));
             tx_params.push((format!("r{k}_unit_cost"), bind_ref(&unit_cost)));
             // Всяка приета редица създава партида (batch).
+            tx_params.push((format!("r{k}_lot"), bind_ref(&lot_number)));
+            tx_params.push((format!("r{k}_expiry"), bind_ref(&expiry_date)));
+            let loc_expr = if location_id.is_some() {
+                tx_params.push((format!("r{k}_location_id"), bind_ref(&location_id)));
+                format!("type::record($r{k}_location_id)")
+            } else {
+                "NONE".to_string()
+            };
             statements.push(format!(
-                "LET $b = (CREATE batch SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), purchase_id = type::record($id), qty = $r{k}_base_qty, purchase_price = $r{k}_unit_cost, kind = 'purchase', created_at = time::now() RETURN AFTER)[0].id"
+                "LET $b = (CREATE batch SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), purchase_id = type::record($id), qty = $r{k}_base_qty, purchase_price = $r{k}_unit_cost, lot_number = $r{k}_lot, expiry_date = $r{k}_expiry, location_id = {loc_expr}, status = 'available', kind = 'purchase', created_at = time::now() RETURN AFTER)[0].id"
             ));
             statements.push(format!(
-                "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), qty = $r{k}_base_qty, kind = 'purchase', ref_id = type::record($id), batch_id = $b, user_id = type::record($user_id), created_at = time::now()"
+                "CREATE stock_move SET company_id = type::record($company_id), shop_id = type::record($shop_id), product_id = type::record($r{k}_pid), qty = $r{k}_base_qty, kind = 'purchase', ref_id = type::record($id), batch_id = $b, lot_number = $r{k}_lot, expiry_date = $r{k}_expiry, location_id = {loc_expr}, user_id = type::record($user_id), created_at = time::now()"
             ));
             if track_serial {
                 for (j, sn) in line_serials.iter().enumerate() {
@@ -556,6 +599,11 @@ pub async fn update_purchase(
         if !l.qty.is_finite() || l.qty <= 0.0 || !l.price.is_finite() || l.price < 0.0 {
             return Err(ServerFnError::new("Невалидно количество или цена."));
         }
+        if let Some(ex) = l.expiry_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !crate::contracts::valid_date(ex) {
+                return Err(ServerFnError::new("Невалиден срок на годност (ГГГГ-ММ-ДД)."));
+            }
+        }
         let price_eur = crate::models::round2(l.price / rate);
         let net = crate::models::round2(l.qty * price_eur);
         total += net;
@@ -603,8 +651,17 @@ pub async fn update_purchase(
             format!("type::record($l{j}_product_id)")
         };
         let unit_coeff = if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 };
+        let lot = l.lot_number.clone().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let expiry = l.expiry_date.clone().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let loc = l.location_id.clone().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let loc_expr = if loc.is_some() {
+            tx_params.push((format!("l{j}_location_id"), bind_ref(&loc)));
+            format!("type::record($l{j}_location_id)")
+        } else {
+            "NONE".to_string()
+        };
         statements.push(format!(
-            "CREATE purchase_line SET purchase_id = type::record($id), product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, price = $l{j}_price, vat_rate = $l{j}_vat_rate, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff"
+            "CREATE purchase_line SET purchase_id = type::record($id), product_id = {pid_part}, product_name = $l{j}_name, qty = $l{j}_qty, price = $l{j}_price, vat_rate = $l{j}_vat_rate, total = $l{j}_total, unit_coeff = $l{j}_unit_coeff, lot_number = $l{j}_lot, expiry_date = $l{j}_expiry, location_id = {loc_expr}"
         ));
         tx_params.push((format!("l{j}_name"), bind_ref(&l.name)));
         tx_params.push((format!("l{j}_qty"), bind_ref(&l.qty)));
@@ -612,6 +669,8 @@ pub async fn update_purchase(
         tx_params.push((format!("l{j}_vat_rate"), bind_ref(&l.vat_rate)));
         tx_params.push((format!("l{j}_total"), bind_ref(&net)));
         tx_params.push((format!("l{j}_unit_coeff"), bind_ref(&unit_coeff)));
+        tx_params.push((format!("l{j}_lot"), bind_ref(&lot)));
+        tx_params.push((format!("l{j}_expiry"), bind_ref(&expiry)));
     }
     transaction_multi(statements, tx_params).await.map_err(ServerFnError::new)?;
     Ok(())
@@ -769,6 +828,26 @@ pub fn Purchases() -> Element {
         Some(Ok(list)) => list.clone(),
         _ => vec![],
     };
+    let l_user = user_id.clone();
+    let l_company = company_id.clone();
+    let l_shop = shop_id.clone().unwrap_or_default();
+    let locations = use_server_future(move || {
+        let uid = l_user.clone();
+        let cid = l_company.clone();
+        let sid = l_shop.clone();
+        async move {
+            if cid.is_empty() || sid.is_empty() { return Ok(vec![]); }
+            crate::pages::locations::fetch_locations(uid, cid, sid).await
+        }
+    })?;
+    let location_options: Vec<(String, String)> = match &*locations.read() {
+        Some(Ok(list)) => list
+            .iter()
+            .filter(|l| l.is_active)
+            .map(|l| (l.id.clone().unwrap_or_default(), format!("{} — {}", l.code, l.name)))
+            .collect(),
+        _ => vec![],
+    };
     let pq = prod_query().trim().to_lowercase();
     let prod_matches: Vec<crate::models::Product> = product_list
         .iter()
@@ -816,6 +895,9 @@ pub fn Purchases() -> Element {
                             price: crate::models::round2(l.price * p_rate),
                             vat_rate: l.vat_rate,
                             unit_coeff: if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
+                            lot_number: l.lot_number.clone(),
+                            expiry_date: l.expiry_date.clone(),
+                            location_id: l.location_id.clone(),
                         })
                         .collect();
                     edit_lines.set(ls);
@@ -931,6 +1013,9 @@ pub fn Purchases() -> Element {
                         price: crate::models::round2(base * edit_rate),
                         vat_rate: p.vat_rate,
                         unit_coeff: 1.0,
+                        lot_number: None,
+                        expiry_date: None,
+                        location_id: None,
                     };
                     if is_new {
                         let mut ls = new_lines();
@@ -1415,6 +1500,9 @@ pub fn Purchases() -> Element {
                                                 price: crate::models::round2(base * new_rate_val),
                                                 vat_rate: p.vat_rate,
                                                 unit_coeff: 1.0,
+                                                lot_number: None,
+                                                expiry_date: None,
+                                                location_id: None,
                                             });
                                             new_lines.set(ls);
                                             prod_query.set(String::new());
@@ -1467,10 +1555,10 @@ pub fn Purchases() -> Element {
                 }
                 div { class: "purchase-lines-wrap",
                     table { class: "table",
-                        thead { tr { th { "Продукт" } th { "Количество" } th { "Цена без ДДС" } th { "ДДС %" } th { "" } } }
+                        thead { tr { th { "Продукт" } th { "Количество" } th { "Цена без ДДС" } th { "ДДС %" } th { "Партида/Лот" } th { "Срок" } th { "Локация" } th { "" } } }
                         tbody {
                             if new_lines().is_empty() {
-                                tr { td { colspan: "5", style: "text-align: center; color: #8fa9b1; padding: 16px;", "Няма добавени продукти. Използвайте търсачката по-горе." } }
+                                tr { td { colspan: "8", style: "text-align: center; color: #8fa9b1; padding: 16px;", "Няма добавени продукти. Използвайте търсачката по-горе." } }
                             }
                             for (idx, l) in new_lines().iter().enumerate() {
                                 {
@@ -1522,6 +1610,9 @@ pub fn Purchases() -> Element {
                                             }
                                             td { input { class: "form-input", style: "width: 110px;", r#type: "number", min: "0", step: "0.01", value: "{l.price}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = new_lines(); if let Some(x) = ls.get_mut(idx) { x.price = if v.is_finite() { v } else { 0.0 }; } new_lines.set(ls); } } }
                                             td { input { class: "form-input", style: "width: 74px;", r#type: "number", min: "0", max: "100", value: "{l.vat_rate}", oninput: move |e| { let v = e.value().parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0); let mut ls = new_lines(); if let Some(x) = ls.get_mut(idx) { x.vat_rate = v; } new_lines.set(ls); } } }
+                                            td { input { class: "form-input", style: "width: 100px;", placeholder: "лот", value: "{l.lot_number.clone().unwrap_or_default()}", oninput: move |e| { let v = e.value(); let mut ls = new_lines(); if let Some(x) = ls.get_mut(idx) { x.lot_number = if v.trim().is_empty() { None } else { Some(v) }; } new_lines.set(ls); } } }
+                                            td { input { class: "form-input", style: "width: 132px;", r#type: "date", value: "{l.expiry_date.clone().unwrap_or_default()}", onchange: move |e| { let v = e.value(); let mut ls = new_lines(); if let Some(x) = ls.get_mut(idx) { x.expiry_date = if v.trim().is_empty() { None } else { Some(v) }; } new_lines.set(ls); } } }
+                                            td { select { class: "form-input", style: "width: 130px;", value: "{l.location_id.clone().unwrap_or_default()}", onchange: move |e| { let v = e.value(); let mut ls = new_lines(); if let Some(x) = ls.get_mut(idx) { x.location_id = if v.trim().is_empty() { None } else { Some(v) }; } new_lines.set(ls); }, option { value: "", selected: l.location_id.is_none(), "—" } for (lid, lname) in location_options.clone() { option { value: "{lid}", selected: l.location_id.as_deref() == Some(lid.as_str()), "{lname}" } } } }
                                             td { button { class: "purchase-line-remove", r#type: "button", onclick: move |_| { let mut ls = new_lines(); ls.remove(idx); new_lines.set(ls); }, "×" } }
                                         }
                                     }
@@ -1692,6 +1783,9 @@ pub fn Purchases() -> Element {
                                                 price: crate::models::round2(base * edit_rate_val),
                                                 vat_rate: p.vat_rate,
                                                 unit_coeff: 1.0,
+                                                lot_number: None,
+                                                expiry_date: None,
+                                                location_id: None,
                                             });
                                             edit_lines.set(ls);
                                             prod_query.set(String::new());
@@ -1744,10 +1838,10 @@ pub fn Purchases() -> Element {
                 }
                 div { class: "purchase-lines-wrap",
                     table { class: "table",
-                        thead { tr { th { "Продукт" } th { "Количество" } th { "Цена без ДДС" } th { "ДДС %" } th { "" } } }
+                        thead { tr { th { "Продукт" } th { "Количество" } th { "Цена без ДДС" } th { "ДДС %" } th { "Партида/Лот" } th { "Срок" } th { "Локация" } th { "" } } }
                         tbody {
                             if edit_lines().is_empty() {
-                                tr { td { colspan: "5", style: "text-align: center; color: #8fa9b1; padding: 16px;", "Няма редове в доставката." } }
+                                tr { td { colspan: "8", style: "text-align: center; color: #8fa9b1; padding: 16px;", "Няма редове в доставката." } }
                             }
                             for (idx, l) in edit_lines().iter().enumerate() {
                                 {
@@ -1799,6 +1893,9 @@ pub fn Purchases() -> Element {
                                             }
                                             td { input { class: "form-input", style: "width: 110px;", r#type: "number", min: "0", step: "0.01", value: "{l.price}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.price = if v.is_finite() { v } else { 0.0 }; } edit_lines.set(ls); } } }
                                             td { input { class: "form-input", style: "width: 74px;", r#type: "number", min: "0", max: "100", value: "{l.vat_rate}", oninput: move |e| { let v = e.value().parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.vat_rate = v; } edit_lines.set(ls); } } }
+                                            td { input { class: "form-input", style: "width: 100px;", placeholder: "лот", value: "{l.lot_number.clone().unwrap_or_default()}", oninput: move |e| { let v = e.value(); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.lot_number = if v.trim().is_empty() { None } else { Some(v) }; } edit_lines.set(ls); } } }
+                                            td { input { class: "form-input", style: "width: 132px;", r#type: "date", value: "{l.expiry_date.clone().unwrap_or_default()}", onchange: move |e| { let v = e.value(); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.expiry_date = if v.trim().is_empty() { None } else { Some(v) }; } edit_lines.set(ls); } } }
+                                            td { select { class: "form-input", style: "width: 130px;", value: "{l.location_id.clone().unwrap_or_default()}", onchange: move |e| { let v = e.value(); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.location_id = if v.trim().is_empty() { None } else { Some(v) }; } edit_lines.set(ls); }, option { value: "", selected: l.location_id.is_none(), "—" } for (lid, lname) in location_options.clone() { option { value: "{lid}", selected: l.location_id.as_deref() == Some(lid.as_str()), "{lname}" } } } }
                                             td { button { class: "purchase-line-remove", r#type: "button", onclick: move |_| { let mut ls = edit_lines(); ls.remove(idx); edit_lines.set(ls); }, "×" } }
                                         }
                                     }
@@ -1899,6 +1996,9 @@ pub async fn create_return_from_purchase(
             price: crate::models::round2(l.price * ret_rate),
             vat_rate: l.vat_rate,
             unit_coeff: if l.unit_coeff > 0.0 { l.unit_coeff } else { 1.0 },
+            lot_number: l.lot_number.clone(),
+            expiry_date: l.expiry_date.clone(),
+            location_id: l.location_id.clone(),
         })
         .collect();
     let inv = p.invoice_number.clone().filter(|s| !s.is_empty())

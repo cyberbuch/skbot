@@ -1,6 +1,6 @@
 use crate::auth::{CURRENT_COMPANY_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner};
-use crate::components::forms::TextArea;
+use crate::components::forms::{CheckboxInput, TextArea};
 use crate::models::Setting;
 use crate::params;
 use dioxus::prelude::*;
@@ -31,7 +31,7 @@ async fn save_setting(user_id: String, company_id: String, key: String, value: S
     use crate::server::guard::require_permission;
 
     require_permission(&user_id, &company_id, "settings.manage").await?;
-    let allowed = ["receipt_header", "receipt_footer", "mistral_api_key", "batch_method"];
+    let allowed = ["receipt_header", "receipt_footer", "mistral_api_key", "batch_method", "locations_enabled", "block_expired_sales"];
     if !allowed.contains(&key.as_str()) {
         return Err(ServerFnError::new("Непозволен ключ за настройка."));
     }
@@ -58,6 +58,8 @@ pub fn Settings() -> Element {
     let mut footer = use_signal(|| String::new());
     let mut mistral_key = use_signal(|| String::new());
     let mut batch_method = use_signal(|| "fifo".to_string());
+    let mut locations_enabled = use_signal(|| false);
+    let mut block_expired_sales = use_signal(|| true);
     let mut loaded = use_signal(|| false);
 
     let user_id = crate::auth::sess_token();
@@ -88,6 +90,9 @@ pub fn Settings() -> Element {
                 footer.set(get("receipt_footer"));
                 mistral_key.set(get("mistral_api_key"));
                 batch_method.set(if get("batch_method").is_empty() { "fifo".to_string() } else { get("batch_method") });
+                locations_enabled.set(get("locations_enabled") == "1" || get("locations_enabled") == "true");
+                let be = get("block_expired_sales");
+                block_expired_sales.set(be != "0" && be != "false");
                 loaded.set(true);
             }
         }
@@ -102,14 +107,18 @@ pub fn Settings() -> Element {
         let f = footer();
         let mk = mistral_key();
         let bm = batch_method();
+        let le = locations_enabled();
+        let be = block_expired_sales();
         error.set(None);
         notice.set(None);
         spawn(async move {
             let r1 = save_setting(uid.clone(), cid.clone(), "receipt_header".to_string(), h).await;
             let r2 = save_setting(uid.clone(), cid.clone(), "receipt_footer".to_string(), f).await;
             let r3 = save_setting(uid.clone(), cid.clone(), "mistral_api_key".to_string(), mk).await;
-            let r4 = save_setting(uid, cid, "batch_method".to_string(), bm).await;
-            match r1.and(r2).and(r3).and(r4) {
+            let r4 = save_setting(uid.clone(), cid.clone(), "batch_method".to_string(), bm).await;
+            let r5 = save_setting(uid.clone(), cid.clone(), "locations_enabled".to_string(), if le { "1".to_string() } else { "0".to_string() }).await;
+            let r6 = save_setting(uid, cid, "block_expired_sales".to_string(), if be { "1".to_string() } else { "0".to_string() }).await;
+            match r1.and(r2).and(r3).and(r4).and(r5).and(r6) {
                 Ok(()) => {
                     notice.set(Some("Настройките са записани.".to_string()));
                     tick += 1;
@@ -150,6 +159,8 @@ pub fn Settings() -> Element {
                             ("manual".to_string(), "Ръчно — без автоматично разпределение".to_string()),
                         ],
                     }
+                    CheckboxInput { label: "Вътрешни складови локации (зони/стелажи/клетки) като опция".to_string(), value: locations_enabled }
+                    CheckboxInput { label: "Блокирай продажбата на изтекли партиди (FEFO)".to_string(), value: block_expired_sales }
                     div { style: "display: flex; justify-content: flex-end;",
                         Button { text: "Запази".to_string(), variant: Some("primary".to_string()), onclick: on_save }
                     }

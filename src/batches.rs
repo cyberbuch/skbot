@@ -14,6 +14,34 @@ pub struct BatchRef {
     pub seq: i64,
 }
 
+/// Дали партидата може да участва в продажба/консумация.
+/// Непознат/празен статус се третира като "available" (стари данни).
+pub fn batch_usable(status: &str, expiry: Option<&str>, today: &str, block_expired: bool) -> bool {
+    if !matches!(status, "" | "available") {
+        return false;
+    }
+    if block_expired {
+        if let Some(ex) = expiry {
+            if ex.len() == 10 && ex < today {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Метод за разпределение: продуктите със срок на годност винаги FEFO,
+/// освен при ръчен режим.
+pub fn effective_method(method: &str, track_expiry: bool) -> &str {
+    if method == "manual" {
+        "manual"
+    } else if track_expiry {
+        "fefo"
+    } else {
+        method
+    }
+}
+
 /// План за консумация на `need` основни единици по зададения метод.
 /// Връща (batch_id, взето). "manual" → без автоматично разпределение.
 /// FEFO: срок на годност нарастващ, партиди без срок — последни; при равен срок — FIFO.
@@ -76,6 +104,24 @@ mod tests {
         ];
         let plan = plan_allocation(bs, 12.0, "fefo");
         assert_eq!(plan, vec![("early".to_string(), 10.0), ("late".to_string(), 2.0)]);
+    }
+
+    #[test]
+    fn unusable_status_and_expired_batches_are_skipped() {
+        assert!(batch_usable("available", Some("2026-12-20"), "2026-12-15", true));
+        assert!(batch_usable("", None, "2026-12-15", true));
+        assert!(!batch_usable("available", Some("2026-12-01"), "2026-12-15", true));
+        assert!(batch_usable("available", Some("2026-12-01"), "2026-12-15", false));
+        assert!(!batch_usable("quarantine", Some("2026-12-20"), "2026-12-15", true));
+        assert!(!batch_usable("blocked", None, "2026-12-15", true));
+    }
+
+    #[test]
+    fn expiry_products_use_fefo_unless_manual() {
+        assert_eq!(effective_method("fifo", true), "fefo");
+        assert_eq!(effective_method("lifo", true), "fefo");
+        assert_eq!(effective_method("manual", true), "manual");
+        assert_eq!(effective_method("fifo", false), "fifo");
     }
 
     #[test]

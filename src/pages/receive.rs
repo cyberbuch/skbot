@@ -134,6 +134,9 @@ pub fn Receive() -> Element {
                             price: p.purchase_price,
                             vat_rate: p.vat_rate,
                             unit_coeff: 1.0,
+                            lot_number: None,
+                            expiry_date: None,
+                            location_id: None,
                         });
                     }
                     lines.set(list);
@@ -243,6 +246,9 @@ pub fn Receive() -> Element {
                                                                 price: p.purchase_price,
                                                                 vat_rate: p.vat_rate,
                                                                 unit_coeff: 1.0,
+                                                                lot_number: None,
+                                                                expiry_date: None,
+                                                                location_id: None,
                                                             });
                                                         }
                                                         lines.set(list);

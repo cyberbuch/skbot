@@ -717,6 +717,9 @@ pub async fn link_bank_transaction_to_supplier(
         price: tx.amount,
         vat_rate,
         unit_coeff: 1.0,
+        lot_number: None,
+        expiry_date: None,
+        location_id: None,
     };
     let purchase_id = crate::pages::purchases::save_purchase(
         __sess_token.clone(),

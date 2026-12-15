@@ -280,6 +280,14 @@ pub struct Product {
     pub track_stock: bool,
     /// Следи серийни номера (S/N) — при приемане и продажба.
     pub track_serial: bool,
+    /// Следи срок на годност (партидите изискват expiry_date).
+    pub track_expiry: bool,
+    /// Следи партиден/лотов номер.
+    pub track_lot: bool,
+    /// Праг за предупреждение „изтича след N дни“ (0 = без предупреждение).
+    pub min_expiry_days: f64,
+    /// "ambient" | "chilled" | "frozen"
+    pub storage_condition: String,
     /// Гаранционен срок по подразбиране (месеци) за продукти със S/N.
     pub warranty_months: f64,
     /// Сервизни фирми по подразбиране (свободен текст) за гаранционната карта.
@@ -462,6 +470,10 @@ pub struct StockMove {
     pub user_id: Option<String>,
     pub created_at: Option<String>,
     pub product_name: Option<String>,
+    pub batch_id: Option<String>,
+    pub location_id: Option<String>,
+    pub lot_number: Option<String>,
+    pub expiry_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -806,6 +818,40 @@ pub struct CashMove {
     pub created_at: Option<String>,
 }
 
+/// Вътрешна складова локация (зона, стелаж, рафт, клетка) в обект.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct StockLocation {
+    pub id: Option<String>,
+    pub company_id: String,
+    pub shop_id: String,
+    pub parent_id: Option<String>,
+    pub parent_name: Option<String>,
+    /// "zone" | "room" | "rack" | "shelf" | "bin" | "other"
+    pub kind: String,
+    pub code: String,
+    pub name: String,
+    pub barcode: Option<String>,
+    pub is_pickable: bool,
+    pub is_active: bool,
+    pub sort_order: i64,
+}
+
+/// Сигнал за изтекли/изтичащи партиди.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct ExpiryAlert {
+    pub id: String,
+    pub product_name: String,
+    pub lot_number: String,
+    pub expiry_date: String,
+    pub qty: f64,
+    /// "expired" | "expiring"
+    pub level: String,
+    pub days_left: i64,
+    pub location_name: String,
+}
+
 /// Партида (batch): остатък от конкретна доставка/корекция в даден обект.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
@@ -821,7 +867,13 @@ pub struct Batch {
     /// Нетна доставна цена за една основна единица (за оценка на себестойност).
     pub purchase_price: f64,
     pub expiry_date: Option<String>,
-    /// "purchase" | "return" | "adjustment"
+    /// Партиден/лотов номер (от доставчика).
+    pub lot_number: Option<String>,
+    pub location_id: Option<String>,
+    pub location_name: Option<String>,
+    /// "available" | "quarantine" | "blocked" | "expired" | "damaged"
+    pub status: String,
+    /// "purchase" | "return" | "adjustment" | "transfer"
     pub kind: String,
     pub created_at: Option<String>,
 }
@@ -1172,6 +1224,10 @@ pub struct PurchaseLine {
     pub total: f64,
     /// Количеството е в опаковка: колко основни единици влизат в наличността.
     pub unit_coeff: f64,
+    pub lot_number: Option<String>,
+    pub expiry_date: Option<String>,
+    pub location_id: Option<String>,
+    pub location_name: Option<String>,
 }
 
 /// Договор: абонамент с периодично фактуриране или проект с график.
@@ -1329,6 +1385,12 @@ pub struct PurchaseLineInput {
     pub vat_rate: f64,
     /// Коефициент към основната мярка (1 = основна, N = опаковка).
     pub unit_coeff: f64,
+    #[serde(default)]
+    pub lot_number: Option<String>,
+    #[serde(default)]
+    pub expiry_date: Option<String>,
+    #[serde(default)]
+    pub location_id: Option<String>,
 }
 
 #[cfg(test)]

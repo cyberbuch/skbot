@@ -15,6 +15,7 @@ pub mod expenses;
 pub mod fiscal;
 pub mod invoice_print;
 pub mod kitchen;
+pub mod locations;
 pub mod login;
 pub mod pos;
 pub mod pos_api;

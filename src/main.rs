@@ -53,6 +53,7 @@ use pages::expenses::Expenses;
 use pages::fiscal::Fiscal;
 use pages::invoice_print::InvoicePrint;
 use pages::kitchen::Kitchen;
+use pages::locations::Locations;
 use pages::login::Login;
 use pages::pos::Pos;
 use pages::payments::Payments;
@@ -122,6 +123,8 @@ enum Route {
     Suppliers {},
     #[route("/stock")]
     Stock {},
+    #[route("/locations")]
+    Locations {},
     #[route("/purchases")]
     Purchases {},
     #[route("/receive")]
@@ -473,6 +476,7 @@ fn AppLayout() -> Element {
                         span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Склад" }
                     }
                     NavLink { to: "/stock", label: "Наличности" }
+                    NavLink { to: "/locations", label: "Локации" }
                     NavLink { to: "/purchases", label: "Доставки" }
                     NavLink { to: "/receive", label: "Приемане (баркод)" }
                     NavLink { to: "/ai-scan", label: "AI сканиране (доставка)" }
