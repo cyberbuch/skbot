@@ -8,6 +8,17 @@ use crate::pages::suppliers::{fetch_suppliers, quick_create_supplier};
 use crate::params;
 use dioxus::prelude::*;
 
+fn browser_today() -> String {
+    #[cfg(feature = "web")]
+    {
+        let now = js_sys::Date::new_0().to_iso_string().as_string().unwrap_or_default();
+        if now.len() >= 10 {
+            return now[..10].to_string();
+        }
+    }
+    String::new()
+}
+
 #[server]
 pub async fn fetch_purchases(user_id: String, company_id: String, shop_id: Option<String>) -> Result<Vec<Purchase>, ServerFnError> {
     let __sess_token = user_id.clone();
@@ -622,6 +633,16 @@ pub fn Purchases() -> Element {
     let mut edit_kind = use_signal(|| "purchase".to_string());
     let mut edit_currency = use_signal(|| "EUR".to_string());
     let mut edit_currency_rate = use_signal(|| "1".to_string());
+    let mut show_new = use_signal(|| false);
+    let mut new_supplier_id = use_signal(|| String::new());
+    let mut new_invoice = use_signal(|| String::new());
+    let mut new_date = use_signal(|| String::new());
+    let mut new_note = use_signal(|| String::new());
+    let mut new_kind = use_signal(|| "purchase".to_string());
+    let mut new_currency = use_signal(|| "EUR".to_string());
+    let mut new_currency_rate = use_signal(|| "1".to_string());
+    let mut new_lines = use_signal(|| Vec::<PurchaseLineInput>::new());
+    let mut new_saving = use_signal(|| false);
     let mut sup_query = use_signal(|| String::new());
     let mut quick_sup_open = use_signal(|| false);
     let mut qs_name = use_signal(|| String::new());
@@ -852,7 +873,11 @@ pub fn Purchases() -> Element {
         spawn(async move {
             match quick_create_supplier(uid, cid, n, eik, vat, phone, email, address).await {
                 Ok(sup) => {
-                    edit_supplier_id.set(sup.id.clone().unwrap_or_default());
+                    if show_new() {
+                        new_supplier_id.set(sup.id.clone().unwrap_or_default());
+                    } else {
+                        edit_supplier_id.set(sup.id.clone().unwrap_or_default());
+                    }
                     sup_query.set(String::new());
                     quick_sup_open.set(false);
                     qs_name.set(String::new()); qs_eik.set(String::new()); qs_vat.set(String::new());
@@ -884,7 +909,13 @@ pub fn Purchases() -> Element {
         let vat = qp_vat().parse::<f64>().unwrap_or(20.0);
         let barcode = qp_barcode().trim().to_string();
         let barcode = if barcode.is_empty() { None } else { Some(barcode) };
-        let edit_rate = edit_currency_rate().replace(',', ".").parse::<f64>().unwrap_or(1.0);
+        let is_new = show_new();
+        let raw_rate = if is_new {
+            new_currency_rate()
+        } else {
+            edit_currency_rate()
+        };
+        let edit_rate = raw_rate.replace(',', ".").parse::<f64>().unwrap_or(1.0);
         let edit_rate = if edit_rate.is_finite() && edit_rate > 0.0 { edit_rate } else { 1.0 };
         qp_err.set(None);
         qp_saving.set(true);
@@ -892,8 +923,7 @@ pub fn Purchases() -> Element {
             match quick_create_product(uid, cid, n.clone(), price, purchase_price, vat, barcode, None).await {
                 Ok(p) => {
                     let base = if p.purchase_price > 0.0 { p.purchase_price } else { p.price };
-                    let mut ls = edit_lines();
-                    ls.push(PurchaseLineInput {
+                    let line = PurchaseLineInput {
                         product_id: p.id.clone().unwrap_or_default(),
                         name: p.name.clone(),
                         barcode: p.barcode.clone(),
@@ -901,8 +931,16 @@ pub fn Purchases() -> Element {
                         price: crate::models::round2(base * edit_rate),
                         vat_rate: p.vat_rate,
                         unit_coeff: 1.0,
-                    });
-                    edit_lines.set(ls);
+                    };
+                    if is_new {
+                        let mut ls = new_lines();
+                        ls.push(line);
+                        new_lines.set(ls);
+                    } else {
+                        let mut ls = edit_lines();
+                        ls.push(line);
+                        edit_lines.set(ls);
+                    }
                     qp_name.set(String::new()); qp_barcode.set(String::new());
                     qp_price.set(String::new()); qp_purchase_price.set(String::new()); qp_vat.set("20".to_string());
                     prod_query.set(String::new());
@@ -962,6 +1000,105 @@ pub fn Purchases() -> Element {
         });
     };
 
+    let new_ecb_user = user_id.clone();
+    let new_ecb_company = company_id.clone();
+    let on_new_ecb = move |_| {
+        let uid = new_ecb_user.clone();
+        let cid = new_ecb_company.clone();
+        let cur = new_currency();
+        let date = new_date();
+        error.set(None);
+        spawn(async move {
+            match crate::pages::currencies::get_ecb_rate(uid, cid, cur, date).await {
+                Ok(Some((r, used))) => {
+                    new_currency_rate.set(format!("{:.4}", r));
+                    notice.set(Some(format!("Курс от ЕЦБ: {:.4} (от {})", r, used)));
+                }
+                Ok(None) => error.set(Some("Няма курс от ЕЦБ за избраната валута и дата.".to_string())),
+                Err(e) => error.set(Some(e.to_string())),
+            }
+        });
+    };
+
+    let ns_user = user_id.clone();
+    let ns_company = company_id.clone();
+    let ns_shop = shop_id.clone().unwrap_or_default();
+    let on_save_new = move |_| {
+        let uid = ns_user.clone();
+        let cid = ns_company.clone();
+        let sid = ns_shop.clone();
+        if sid.trim().is_empty() {
+            error.set(Some("Изберете обект от менюто, за да въвеждате доставка.".to_string()));
+            return;
+        }
+        let sup = new_supplier_id();
+        let sup = if sup.is_empty() { None } else { Some(sup) };
+        let inv = new_invoice();
+        let inv = if inv.trim().is_empty() { None } else { Some(inv) };
+        let d = new_date();
+        let n = new_note();
+        let n = if n.trim().is_empty() { None } else { Some(n) };
+        let ls = new_lines();
+        if ls.is_empty() {
+            error.set(Some("Добавете поне един продукт към доставката.".to_string()));
+            return;
+        }
+        let kind = new_kind();
+        let cur = new_currency();
+        let rate = new_currency_rate().replace(',', ".").parse::<f64>().unwrap_or(0.0);
+        error.set(None);
+        new_saving.set(true);
+        spawn(async move {
+            match save_purchase(uid, cid, sid, sup, inv, d, n, ls, kind, cur, rate).await {
+                Ok(_) => {
+                    new_saving.set(false);
+                    show_new.set(false);
+                    new_lines.set(vec![]);
+                    notice.set(Some("Доставката е създадена като чернова.".to_string()));
+                    tick += 1;
+                }
+                Err(e) => {
+                    new_saving.set(false);
+                    error.set(Some(e.to_string()));
+                }
+            }
+        });
+    };
+
+    let edit_rate_val = {
+        let r = edit_currency_rate().replace(',', ".").parse::<f64>().unwrap_or(1.0);
+        if r.is_finite() && r > 0.0 { r } else { 1.0 }
+    };
+    let edit_total_cur = crate::models::round2(
+        edit_lines().iter().map(|l| crate::models::round2(l.qty * l.price)).sum(),
+    );
+    let edit_vat_cur = crate::models::round2(
+        edit_lines()
+            .iter()
+            .map(|l| crate::models::round2(crate::models::round2(l.qty * l.price) * l.vat_rate / 100.0))
+            .sum(),
+    );
+    let edit_total_eur = crate::models::round2(edit_total_cur / edit_rate_val);
+    let new_rate_val = {
+        let r = new_currency_rate().replace(',', ".").parse::<f64>().unwrap_or(1.0);
+        if r.is_finite() && r > 0.0 { r } else { 1.0 }
+    };
+    let new_total_cur = crate::models::round2(
+        new_lines().iter().map(|l| crate::models::round2(l.qty * l.price)).sum(),
+    );
+    let new_vat_cur = crate::models::round2(
+        new_lines()
+            .iter()
+            .map(|l| crate::models::round2(crate::models::round2(l.qty * l.price) * l.vat_rate / 100.0))
+            .sum(),
+    );
+    let new_total_eur = crate::models::round2(new_total_cur / new_rate_val);
+    let new_total_with_vat = crate::models::round2(new_total_cur + new_vat_cur);
+    let edit_total_with_vat = crate::models::round2(edit_total_cur + edit_vat_cur);
+
+    let on_quick_supplier_save_edit = on_quick_supplier_save.clone();
+    let on_quick_product_save_edit = on_quick_product_save.clone();
+
     let supplier_options: Vec<(String, String)> = match &*suppliers.read() {
         Some(Ok(list)) => list.iter().map(|s| (s.id.clone().unwrap_or_default(), s.name.clone())).collect(),
         _ => vec![],
@@ -975,9 +1112,32 @@ pub fn Purchases() -> Element {
     }
 
     rsx! {
-        div { style: "display: flex; justify-content: space-between; align-items: center;",
+        div { style: "display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;",
             h1 { "Доставки" }
-            Link { to: "/receive", class: "btn btn-primary", "+ Приемане (баркод)" }
+            div { style: "display: flex; gap: 8px; flex-wrap: wrap;",
+                Button {
+                    text: "+ Нова доставка".to_string(),
+                    variant: Some("primary".to_string()),
+                    onclick: move |_| {
+                        new_supplier_id.set(String::new());
+                        new_invoice.set(String::new());
+                        new_note.set(String::new());
+                        new_kind.set("purchase".to_string());
+                        new_currency.set("EUR".to_string());
+                        new_currency_rate.set("1".to_string());
+                        new_lines.set(vec![]);
+                        new_date.set(browser_today());
+                        sup_query.set(String::new());
+                        prod_query.set(String::new());
+                        quick_sup_open.set(false); qs_err.set(None);
+                        quick_prod_open.set(false); qp_err.set(None);
+                        error.set(None);
+                        notice.set(None);
+                        show_new.set(true);
+                    }
+                }
+                Link { to: "/receive", class: "btn btn-secondary", "+ Приемане (баркод)" }
+            }
         }
         if let Some(err) = error() {
             Alert { message: err, alert_type: Some("danger".to_string()) }
@@ -1114,69 +1274,72 @@ pub fn Purchases() -> Element {
         }
 
         Modal {
-            is_open: show_edit(),
-            title: "Редакция на доставка".to_string(),
-            on_close: move |_| show_edit.set(false),
-            max_width: 1100,
+            is_open: show_new(),
+            title: "Нова доставка".to_string(),
+            on_close: move |_| show_new.set(false),
+            max_width: 1050,
             dark: true,
-            div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px;",
-                SearchSelect {
-                    label: "Доставчик (търсене)".to_string(),
-                    value: edit_supplier_id,
-                    query: sup_query,
-                    options: supplier_options.clone(),
-                    placeholder: Some("Търси доставчик...".to_string()),
-                    add_label: "Нов доставчик".to_string(),
-                    on_add: move |q: String| {
-                        qs_name.set(q);
-                        qs_err.set(None);
-                        quick_sup_open.set(true);
-                    }
-                }
-                div { class: "form-group",
-                    label { class: "form-label", "Дата" }
-                    input { class: "form-input", r#type: "date", value: "{edit_date}", oninput: move |e| edit_date.set(e.value()) }
-                }
-                div { class: "form-group",
-                    label { class: "form-label", "Валута" }
-                    select {
-                        class: "form-input",
-                        value: "{edit_currency}",
-                        onchange: move |e| edit_currency.set(e.value()),
-                        for code in crate::pages::currencies::CURRENCY_CODES.iter() {
-                            option { value: "{code}", selected: edit_currency() == *code, "{code}" }
+            div { class: "modal-section",
+                div { class: "modal-section-title", "Основни данни" }
+                div { class: "modal-grid-2",
+                    SearchSelect {
+                        label: "Доставчик (търсене)".to_string(),
+                        value: new_supplier_id,
+                        query: sup_query,
+                        options: supplier_options.clone(),
+                        placeholder: Some("Търси доставчик...".to_string()),
+                        add_label: "Нов доставчик".to_string(),
+                        on_add: move |q: String| {
+                            qs_name.set(q);
+                            qs_err.set(None);
+                            quick_sup_open.set(true);
                         }
                     }
-                }
-                div { class: "form-group",
-                    label { class: "form-label", "Курс (валута за 1 EUR)" }
-                    div { style: "display: flex; gap: 6px;",
-                        input {
+                    div { class: "form-group",
+                        label { class: "form-label", "Фактура №" }
+                        input { class: "form-input", value: "{new_invoice}", oninput: move |e| new_invoice.set(e.value()) }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Дата" }
+                        input { class: "form-input", r#type: "date", value: "{new_date}", oninput: move |e| new_date.set(e.value()) }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Вид" }
+                        select {
                             class: "form-input",
-                            r#type: "number",
-                            step: "0.0001",
-                            value: "{edit_currency_rate}",
-                            oninput: move |e| edit_currency_rate.set(e.value()),
+                            value: "{new_kind}",
+                            onchange: move |e| new_kind.set(e.value()),
+                            option { value: "purchase", selected: new_kind() == "purchase", "Доставка" }
+                            option { value: "return", selected: new_kind() == "return", "Връщане към доставчик (отрицателни суми, изтегля наличност)" }
                         }
-                        Button { text: "ЕЦБ".to_string(), variant: Some("secondary".to_string()), onclick: on_edit_ecb }
                     }
-                }
-                div { class: "form-group",
-                    label { class: "form-label", "Фактура №" }
-                    input { class: "form-input", value: "{edit_invoice}", oninput: move |e| edit_invoice.set(e.value()) }
-                }
-                div { class: "form-group",
-                    label { class: "form-label", "Бележка" }
-                    input { class: "form-input", value: "{edit_note}", oninput: move |e| edit_note.set(e.value()) }
-                }
-                div { class: "form-group",
-                    label { class: "form-label", "Вид" }
-                    select {
-                        class: "form-input",
-                        value: "{edit_kind}",
-                        onchange: move |e| edit_kind.set(e.value()),
-                        option { value: "purchase", selected: edit_kind() == "purchase", "Доставка" }
-                        option { value: "return", selected: edit_kind() == "return", "Връщане към доставчик (отрицателни суми, изтегля наличност)" }
+                    div { class: "form-group",
+                        label { class: "form-label", "Валута" }
+                        select {
+                            class: "form-input",
+                            value: "{new_currency}",
+                            onchange: move |e| new_currency.set(e.value()),
+                            for code in crate::pages::currencies::CURRENCY_CODES.iter() {
+                                option { value: "{code}", selected: new_currency() == *code, "{code}" }
+                            }
+                        }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Курс (валута за 1 EUR)" }
+                        div { class: "rate-row",
+                            input {
+                                class: "form-input",
+                                r#type: "number",
+                                step: "0.0001",
+                                value: "{new_currency_rate}",
+                                oninput: move |e| new_currency_rate.set(e.value()),
+                            }
+                            Button { text: "ЕЦБ".to_string(), variant: Some("secondary".to_string()), onclick: on_new_ecb }
+                        }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Бележка" }
+                        input { class: "form-input", value: "{new_note}", oninput: move |e| new_note.set(e.value()) }
                     }
                 }
             }
@@ -1189,7 +1352,7 @@ pub fn Purchases() -> Element {
                     if let Some(e) = qs_err() {
                         p { style: "color: #e74c3c; font-size: 12px; margin: 0 0 8px;", "{e}" }
                     }
-                    div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px;",
+                    div { class: "modal-grid-2",
                         TextInput { label: "Име".to_string(), value: qs_name, required: true }
                         TextInput { label: "ЕИК".to_string(), value: qs_eik }
                         TextInput { label: "ДДС №".to_string(), value: qs_vat }
@@ -1208,24 +1371,33 @@ pub fn Purchases() -> Element {
                     }
                 }
             }
-            div { style: "margin-top: 12px;",
-                label { class: "form-label", "Добави продукт (търсене по име/баркод/SKU)" }
-                input {
-                    class: "form-input",
-                    value: "{prod_query}",
-                    placeholder: "Търси продукт...",
-                    oninput: move |e| prod_query.set(e.value()),
+            div { class: "modal-section",
+                div { class: "modal-section-title", "Продукти" }
+                div { class: "modal-toolbar",
+                    input {
+                        class: "form-input",
+                        value: "{prod_query}",
+                        placeholder: "Търси продукт по име, баркод или SKU...",
+                        oninput: move |e| prod_query.set(e.value()),
+                    }
+                    Button {
+                        text: "+ Нов продукт".to_string(),
+                        variant: Some("secondary".to_string()),
+                        onclick: move |_| {
+                            qp_name.set(prod_query().trim().to_string());
+                            qp_err.set(None);
+                            quick_prod_open.set(true);
+                        }
+                    }
                 }
                 if !prod_matches.is_empty() {
                     div { class: "search-dropdown", style: "max-height: 190px;",
                         for p in prod_matches.iter() {
                             {
-                                let p_add = p.clone();
                                 let pid = p.id.clone().unwrap_or_default();
-                                let edit_rate = edit_currency_rate().replace(',', ".").parse::<f64>().unwrap_or(1.0);
-                                let edit_rate = if edit_rate.is_finite() && edit_rate > 0.0 { edit_rate } else { 1.0 };
+                                let p_add = p.clone();
                                 let base = if p.purchase_price > 0.0 { p.purchase_price } else { p.price };
-                                let price_cur = crate::models::round2(base * edit_rate);
+                                let price_cur = crate::models::round2(base * new_rate_val);
                                 rsx! {
                                     button {
                                         key: "{pid}",
@@ -1234,37 +1406,33 @@ pub fn Purchases() -> Element {
                                         onclick: move |_| {
                                             let p = p_add.clone();
                                             let base = if p.purchase_price > 0.0 { p.purchase_price } else { p.price };
-                                            let mut ls = edit_lines();
+                                            let mut ls = new_lines();
                                             ls.push(PurchaseLineInput {
                                                 product_id: p.id.clone().unwrap_or_default(),
                                                 name: p.name.clone(),
                                                 barcode: p.barcode.clone(),
                                                 qty: 1.0,
-                                                price: crate::models::round2(base * edit_rate),
+                                                price: crate::models::round2(base * new_rate_val),
                                                 vat_rate: p.vat_rate,
                                                 unit_coeff: 1.0,
                                             });
-                                            edit_lines.set(ls);
+                                            new_lines.set(ls);
                                             prod_query.set(String::new());
                                         },
-                                        div { style: "font-weight: 600;", "{p.name}" }
-                                        div { style: "font-size: 11px; opacity: 0.75;", "{price_cur:.2} {edit_currency}" }
+                                        div { class: "purchase-prod-item",
+                                            div {
+                                                div { style: "font-weight: 700;", "{p.name}" }
+                                                if let Some(bc) = p.barcode.clone().filter(|b| !b.is_empty()) {
+                                                    div { style: "font-size: 11px; opacity: 0.7;", "{bc}" }
+                                                }
+                                            }
+                                            div { class: "purchase-prod-price", "{price_cur:.2} {new_currency}" }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                button {
-                    r#type: "button",
-                    class: "search-add-btn",
-                    style: "border-radius: 8px; border: 1px dashed #355268; margin-top: 6px;",
-                    onclick: move |_| {
-                        qp_name.set(prod_query().trim().to_string());
-                        qp_err.set(None);
-                        quick_prod_open.set(true);
-                    },
-                    "+ Нов продукт"
                 }
                 if quick_prod_open() {
                     div { class: "quick-add-panel",
@@ -1275,7 +1443,7 @@ pub fn Purchases() -> Element {
                         if let Some(e) = qp_err() {
                             p { style: "color: #e74c3c; font-size: 12px; margin: 0 0 8px;", "{e}" }
                         }
-                        div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px;",
+                        div { class: "modal-grid-2",
                             TextInput { label: "Име".to_string(), value: qp_name, required: true }
                             TextInput { label: "Баркод".to_string(), value: qp_barcode }
                             TextInput { label: "Доставна цена (EUR, без ДДС)".to_string(), value: qp_purchase_price, required: true }
@@ -1297,64 +1465,358 @@ pub fn Purchases() -> Element {
                         }
                     }
                 }
-            }
-            div { style: "margin-top: 12px;",
-                table { class: "table",
-                    thead { tr { th { "Продукт" } th { "К-во" } th { "Цена" } th { "ДДС %" } th { "" } } }
-                    tbody {
-                        for (idx, l) in edit_lines().iter().enumerate() {
-                            {
-                                let toggle = product_list
-                                    .iter()
-                                    .find(|p| p.id.as_deref() == Some(l.product_id.as_str()))
-                                    .filter(|p| p.second_unit_name.is_some() && p.unit_coeff > 0.0)
-                                    .map(|p| (p.unit_coeff, p.second_unit_name.clone().unwrap_or_default(), p.unit_name.clone().unwrap_or_default()));
-                                rsx! {
-                                    tr {
-                                        td { "{l.name}" }
-                                        td {
-                                            input { class: "form-input", style: "width: 80px;", r#type: "number", min: "0", step: "0.001", value: "{l.qty}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.qty = if v.is_finite() { v } else { 0.0 }; } edit_lines.set(ls); } }
-                                            if l.unit_coeff > 1.0 {
-                                                div { style: "font-size: 11px; color: #7f8c8d; margin-top: 2px;",
-                                                    "оп. ×{l.unit_coeff:.0} = {crate::models::round2(l.qty * l.unit_coeff):.0} бр."
+                div { class: "purchase-lines-wrap",
+                    table { class: "table",
+                        thead { tr { th { "Продукт" } th { "Количество" } th { "Цена без ДДС" } th { "ДДС %" } th { "" } } }
+                        tbody {
+                            if new_lines().is_empty() {
+                                tr { td { colspan: "5", style: "text-align: center; color: #8fa9b1; padding: 16px;", "Няма добавени продукти. Използвайте търсачката по-горе." } }
+                            }
+                            for (idx, l) in new_lines().iter().enumerate() {
+                                {
+                                    let toggle = product_list
+                                        .iter()
+                                        .find(|p| p.id.as_deref() == Some(l.product_id.as_str()))
+                                        .filter(|p| p.second_unit_name.is_some() && p.unit_coeff > 0.0)
+                                        .map(|p| (p.unit_coeff, p.second_unit_name.clone().unwrap_or_default(), p.unit_name.clone().unwrap_or_default()));
+                                    rsx! {
+                                        tr {
+                                            td {
+                                                div { class: "purchase-line-name", "{l.name}" }
+                                                if let Some(bc) = l.barcode.clone().filter(|b| !b.is_empty()) {
+                                                    div { class: "purchase-line-sub", "{bc}" }
+                                                }
+                                                if l.unit_coeff > 1.0 {
+                                                    div { class: "purchase-line-sub", "оп. ×{l.unit_coeff:.0} = {crate::models::round2(l.qty * l.unit_coeff):.0} бр." }
                                                 }
                                             }
-                                            if toggle.is_some() {
-                                                button {
-                                                    style: "font-size: 10px; padding: 1px 6px; margin-top: 2px; border: 1px solid #d1d8e0; background: #fff; border-radius: 4px; cursor: pointer;",
-                                                    title: "Приемане в опаковка",
-                                                    onclick: move |_| {
-                                                        let mut ls = edit_lines();
-                                                        if let Some((c, _second, _base)) = toggle.clone() {
-                                                            if let Some(x) = ls.get_mut(idx) {
-                                                                if x.unit_coeff <= 1.0 {
-                                                                    x.price = crate::models::round2(x.price * c);
-                                                                    x.qty = crate::models::round2(x.qty / c);
-                                                                    x.unit_coeff = c;
-                                                                } else {
-                                                                    x.price = crate::models::round2(x.price / x.unit_coeff);
-                                                                    x.qty = crate::models::round2(x.qty * x.unit_coeff);
-                                                                    x.unit_coeff = 1.0;
+                                            td {
+                                                div { style: "display: flex; align-items: center; gap: 6px;",
+                                                    input { class: "form-input", style: "width: 82px;", r#type: "number", min: "0", step: "0.001", value: "{l.qty}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = new_lines(); if let Some(x) = ls.get_mut(idx) { x.qty = if v.is_finite() { v } else { 0.0 }; } new_lines.set(ls); } }
+                                                    if toggle.is_some() {
+                                                        button {
+                                                            class: "btn btn-secondary",
+                                                            style: "padding: 3px 8px; font-size: 10px;",
+                                                            title: "Приемане в опаковка",
+                                                            onclick: move |_| {
+                                                                let mut ls = new_lines();
+                                                                if let Some((c, _second, _base)) = toggle.clone() {
+                                                                    if let Some(x) = ls.get_mut(idx) {
+                                                                        if x.unit_coeff <= 1.0 {
+                                                                            x.price = crate::models::round2(x.price * c);
+                                                                            x.qty = crate::models::round2(x.qty / c);
+                                                                            x.unit_coeff = c;
+                                                                        } else {
+                                                                            x.price = crate::models::round2(x.price / x.unit_coeff);
+                                                                            x.qty = crate::models::round2(x.qty * x.unit_coeff);
+                                                                            x.unit_coeff = 1.0;
+                                                                        }
+                                                                    }
                                                                 }
-                                                            }
+                                                                new_lines.set(ls);
+                                                            },
+                                                            if l.unit_coeff > 1.0 { "→ бр" } else { "→ опак." }
                                                         }
-                                                        edit_lines.set(ls);
-                                                    },
-                                                    if l.unit_coeff > 1.0 { "→ бр" } else { "→ опак." }
+                                                    }
                                                 }
                                             }
+                                            td { input { class: "form-input", style: "width: 110px;", r#type: "number", min: "0", step: "0.01", value: "{l.price}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = new_lines(); if let Some(x) = ls.get_mut(idx) { x.price = if v.is_finite() { v } else { 0.0 }; } new_lines.set(ls); } } }
+                                            td { input { class: "form-input", style: "width: 74px;", r#type: "number", min: "0", max: "100", value: "{l.vat_rate}", oninput: move |e| { let v = e.value().parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0); let mut ls = new_lines(); if let Some(x) = ls.get_mut(idx) { x.vat_rate = v; } new_lines.set(ls); } } }
+                                            td { button { class: "purchase-line-remove", r#type: "button", onclick: move |_| { let mut ls = new_lines(); ls.remove(idx); new_lines.set(ls); }, "×" } }
                                         }
-                                        td { input { class: "form-input", style: "width: 100px;", r#type: "number", min: "0", step: "0.01", value: "{l.price}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.price = if v.is_finite() { v } else { 0.0 }; } edit_lines.set(ls); } } }
-                                        td { input { class: "form-input", style: "width: 70px;", r#type: "number", min: "0", max: "100", value: "{l.vat_rate}", oninput: move |e| { let v = e.value().parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.vat_rate = v; } edit_lines.set(ls); } } }
-                                        td { button { style: "border:none;background:none;color:#e74c3c;cursor:pointer;font-size:16px;", onclick: move |_| { let mut ls = edit_lines(); ls.remove(idx); edit_lines.set(ls); }, "×" } }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                div { class: "modal-summary",
+                    div { span { class: "lbl", "Сума без ДДС" } div { class: "val", "{new_total_cur:.2} {new_currency}" } }
+                    div { span { class: "lbl", "ДДС" } div { class: "val", "{new_vat_cur:.2} {new_currency}" } }
+                    div { span { class: "lbl", "Общо" } div { class: "val total", "{new_total_with_vat:.2} {new_currency}" } }
+                    if new_currency() != "EUR" {
+                        div { span { class: "lbl", "В EUR (без ДДС)" } div { class: "val", "{new_total_eur:.2} EUR" } }
+                    }
+                }
             }
-            div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
+            div { class: "modal-actions",
+                Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_new.set(false) }
+                Button {
+                    text: if new_saving() { "Записване...".to_string() } else { "Запази доставката".to_string() },
+                    variant: Some("primary".to_string()),
+                    disabled: Some(new_saving() || new_lines().is_empty()),
+                    onclick: on_save_new
+                }
+            }
+        }
+
+        Modal {
+            is_open: show_edit(),
+            title: "Редакция на доставка".to_string(),
+            on_close: move |_| show_edit.set(false),
+            max_width: 1050,
+            dark: true,
+            div { class: "modal-section",
+                div { class: "modal-section-title", "Основни данни" }
+                div { class: "modal-grid-2",
+                    SearchSelect {
+                        label: "Доставчик (търсене)".to_string(),
+                        value: edit_supplier_id,
+                        query: sup_query,
+                        options: supplier_options.clone(),
+                        placeholder: Some("Търси доставчик...".to_string()),
+                        add_label: "Нов доставчик".to_string(),
+                        on_add: move |q: String| {
+                            qs_name.set(q);
+                            qs_err.set(None);
+                            quick_sup_open.set(true);
+                        }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Фактура №" }
+                        input { class: "form-input", value: "{edit_invoice}", oninput: move |e| edit_invoice.set(e.value()) }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Дата" }
+                        input { class: "form-input", r#type: "date", value: "{edit_date}", oninput: move |e| edit_date.set(e.value()) }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Вид" }
+                        select {
+                            class: "form-input",
+                            value: "{edit_kind}",
+                            onchange: move |e| edit_kind.set(e.value()),
+                            option { value: "purchase", selected: edit_kind() == "purchase", "Доставка" }
+                            option { value: "return", selected: edit_kind() == "return", "Връщане към доставчик (отрицателни суми, изтегля наличност)" }
+                        }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Валута" }
+                        select {
+                            class: "form-input",
+                            value: "{edit_currency}",
+                            onchange: move |e| edit_currency.set(e.value()),
+                            for code in crate::pages::currencies::CURRENCY_CODES.iter() {
+                                option { value: "{code}", selected: edit_currency() == *code, "{code}" }
+                            }
+                        }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Курс (валута за 1 EUR)" }
+                        div { class: "rate-row",
+                            input {
+                                class: "form-input",
+                                r#type: "number",
+                                step: "0.0001",
+                                value: "{edit_currency_rate}",
+                                oninput: move |e| edit_currency_rate.set(e.value()),
+                            }
+                            Button { text: "ЕЦБ".to_string(), variant: Some("secondary".to_string()), onclick: on_edit_ecb }
+                        }
+                    }
+                    div { class: "form-group",
+                        label { class: "form-label", "Бележка" }
+                        input { class: "form-input", value: "{edit_note}", oninput: move |e| edit_note.set(e.value()) }
+                    }
+                }
+            }
+            if quick_sup_open() {
+                div { class: "quick-add-panel",
+                    div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;",
+                        strong { "Нов доставчик" }
+                        button { class: "search-chip-clear", r#type: "button", onclick: move |_| quick_sup_open.set(false), "×" }
+                    }
+                    if let Some(e) = qs_err() {
+                        p { style: "color: #e74c3c; font-size: 12px; margin: 0 0 8px;", "{e}" }
+                    }
+                    div { class: "modal-grid-2",
+                        TextInput { label: "Име".to_string(), value: qs_name, required: true }
+                        TextInput { label: "ЕИК".to_string(), value: qs_eik }
+                        TextInput { label: "ДДС №".to_string(), value: qs_vat }
+                        TextInput { label: "Телефон".to_string(), value: qs_phone }
+                        TextInput { label: "Имейл".to_string(), value: qs_email }
+                        TextInput { label: "Адрес".to_string(), value: qs_address }
+                    }
+                    div { style: "display: flex; gap: 8px; justify-content: flex-end;",
+                        Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| quick_sup_open.set(false) }
+                        Button {
+                            text: if qs_saving() { "Записване...".to_string() } else { "Запази доставчика".to_string() },
+                            variant: Some("success".to_string()),
+                            disabled: Some(qs_saving()),
+                            onclick: on_quick_supplier_save_edit
+                        }
+                    }
+                }
+            }
+            div { class: "modal-section",
+                div { class: "modal-section-title", "Продукти" }
+                div { class: "modal-toolbar",
+                    input {
+                        class: "form-input",
+                        value: "{prod_query}",
+                        placeholder: "Търси продукт по име, баркод или SKU...",
+                        oninput: move |e| prod_query.set(e.value()),
+                    }
+                    Button {
+                        text: "+ Нов продукт".to_string(),
+                        variant: Some("secondary".to_string()),
+                        onclick: move |_| {
+                            qp_name.set(prod_query().trim().to_string());
+                            qp_err.set(None);
+                            quick_prod_open.set(true);
+                        }
+                    }
+                }
+                if !prod_matches.is_empty() {
+                    div { class: "search-dropdown", style: "max-height: 190px;",
+                        for p in prod_matches.iter() {
+                            {
+                                let pid = p.id.clone().unwrap_or_default();
+                                let p_add = p.clone();
+                                let base = if p.purchase_price > 0.0 { p.purchase_price } else { p.price };
+                                let price_cur = crate::models::round2(base * edit_rate_val);
+                                rsx! {
+                                    button {
+                                        key: "{pid}",
+                                        r#type: "button",
+                                        class: "search-option",
+                                        onclick: move |_| {
+                                            let p = p_add.clone();
+                                            let base = if p.purchase_price > 0.0 { p.purchase_price } else { p.price };
+                                            let mut ls = edit_lines();
+                                            ls.push(PurchaseLineInput {
+                                                product_id: p.id.clone().unwrap_or_default(),
+                                                name: p.name.clone(),
+                                                barcode: p.barcode.clone(),
+                                                qty: 1.0,
+                                                price: crate::models::round2(base * edit_rate_val),
+                                                vat_rate: p.vat_rate,
+                                                unit_coeff: 1.0,
+                                            });
+                                            edit_lines.set(ls);
+                                            prod_query.set(String::new());
+                                        },
+                                        div { class: "purchase-prod-item",
+                                            div {
+                                                div { style: "font-weight: 700;", "{p.name}" }
+                                                if let Some(bc) = p.barcode.clone().filter(|b| !b.is_empty()) {
+                                                    div { style: "font-size: 11px; opacity: 0.7;", "{bc}" }
+                                                }
+                                            }
+                                            div { class: "purchase-prod-price", "{price_cur:.2} {edit_currency}" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if quick_prod_open() {
+                    div { class: "quick-add-panel",
+                        div { style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;",
+                            strong { "Нов продукт" }
+                            button { class: "search-chip-clear", r#type: "button", onclick: move |_| quick_prod_open.set(false), "×" }
+                        }
+                        if let Some(e) = qp_err() {
+                            p { style: "color: #e74c3c; font-size: 12px; margin: 0 0 8px;", "{e}" }
+                        }
+                        div { class: "modal-grid-2",
+                            TextInput { label: "Име".to_string(), value: qp_name, required: true }
+                            TextInput { label: "Баркод".to_string(), value: qp_barcode }
+                            TextInput { label: "Доставна цена (EUR, без ДДС)".to_string(), value: qp_purchase_price, required: true }
+                            TextInput { label: "Продажна цена с ДДС (EUR)".to_string(), value: qp_price }
+                            SelectInput {
+                                label: "ДДС ставка".to_string(),
+                                value: qp_vat,
+                                options: crate::models::VAT_RATES.iter().map(|(r, l)| (format!("{}", r), l.to_string())).collect(),
+                            }
+                        }
+                        div { style: "display: flex; gap: 8px; justify-content: flex-end;",
+                            Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| quick_prod_open.set(false) }
+                            Button {
+                                text: if qp_saving() { "Записване...".to_string() } else { "Запази продукта".to_string() },
+                                variant: Some("success".to_string()),
+                                disabled: Some(qp_saving()),
+                                onclick: on_quick_product_save_edit
+                            }
+                        }
+                    }
+                }
+                div { class: "purchase-lines-wrap",
+                    table { class: "table",
+                        thead { tr { th { "Продукт" } th { "Количество" } th { "Цена без ДДС" } th { "ДДС %" } th { "" } } }
+                        tbody {
+                            if edit_lines().is_empty() {
+                                tr { td { colspan: "5", style: "text-align: center; color: #8fa9b1; padding: 16px;", "Няма редове в доставката." } }
+                            }
+                            for (idx, l) in edit_lines().iter().enumerate() {
+                                {
+                                    let toggle = product_list
+                                        .iter()
+                                        .find(|p| p.id.as_deref() == Some(l.product_id.as_str()))
+                                        .filter(|p| p.second_unit_name.is_some() && p.unit_coeff > 0.0)
+                                        .map(|p| (p.unit_coeff, p.second_unit_name.clone().unwrap_or_default(), p.unit_name.clone().unwrap_or_default()));
+                                    rsx! {
+                                        tr {
+                                            td {
+                                                div { class: "purchase-line-name", "{l.name}" }
+                                                if let Some(bc) = l.barcode.clone().filter(|b| !b.is_empty()) {
+                                                    div { class: "purchase-line-sub", "{bc}" }
+                                                }
+                                                if l.unit_coeff > 1.0 {
+                                                    div { class: "purchase-line-sub", "оп. ×{l.unit_coeff:.0} = {crate::models::round2(l.qty * l.unit_coeff):.0} бр." }
+                                                }
+                                            }
+                                            td {
+                                                div { style: "display: flex; align-items: center; gap: 6px;",
+                                                    input { class: "form-input", style: "width: 82px;", r#type: "number", min: "0", step: "0.001", value: "{l.qty}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.qty = if v.is_finite() { v } else { 0.0 }; } edit_lines.set(ls); } }
+                                                    if toggle.is_some() {
+                                                        button {
+                                                            class: "btn btn-secondary",
+                                                            style: "padding: 3px 8px; font-size: 10px;",
+                                                            title: "Приемане в опаковка",
+                                                            onclick: move |_| {
+                                                                let mut ls = edit_lines();
+                                                                if let Some((c, _second, _base)) = toggle.clone() {
+                                                                    if let Some(x) = ls.get_mut(idx) {
+                                                                        if x.unit_coeff <= 1.0 {
+                                                                            x.price = crate::models::round2(x.price * c);
+                                                                            x.qty = crate::models::round2(x.qty / c);
+                                                                            x.unit_coeff = c;
+                                                                        } else {
+                                                                            x.price = crate::models::round2(x.price / x.unit_coeff);
+                                                                            x.qty = crate::models::round2(x.qty * x.unit_coeff);
+                                                                            x.unit_coeff = 1.0;
+                                                                        }
+                                                                    }
+                                                                }
+                                                                edit_lines.set(ls);
+                                                            },
+                                                            if l.unit_coeff > 1.0 { "→ бр" } else { "→ опак." }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            td { input { class: "form-input", style: "width: 110px;", r#type: "number", min: "0", step: "0.01", value: "{l.price}", oninput: move |e| { let v = e.value().replace(',', ".").parse::<f64>().unwrap_or(0.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.price = if v.is_finite() { v } else { 0.0 }; } edit_lines.set(ls); } } }
+                                            td { input { class: "form-input", style: "width: 74px;", r#type: "number", min: "0", max: "100", value: "{l.vat_rate}", oninput: move |e| { let v = e.value().parse::<f64>().unwrap_or(0.0).clamp(0.0, 100.0); let mut ls = edit_lines(); if let Some(x) = ls.get_mut(idx) { x.vat_rate = v; } edit_lines.set(ls); } } }
+                                            td { button { class: "purchase-line-remove", r#type: "button", onclick: move |_| { let mut ls = edit_lines(); ls.remove(idx); edit_lines.set(ls); }, "×" } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "modal-summary",
+                    div { span { class: "lbl", "Сума без ДДС" } div { class: "val", "{edit_total_cur:.2} {edit_currency}" } }
+                    div { span { class: "lbl", "ДДС" } div { class: "val", "{edit_vat_cur:.2} {edit_currency}" } }
+                    div { span { class: "lbl", "Общо" } div { class: "val total", "{edit_total_with_vat:.2} {edit_currency}" } }
+                    if edit_currency() != "EUR" {
+                        div { span { class: "lbl", "В EUR (без ДДС)" } div { class: "val", "{edit_total_eur:.2} EUR" } }
+                    }
+                }
+            }
+            div { class: "modal-actions",
                 Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_edit.set(false) }
                 Button { text: "Запази".to_string(), variant: Some("primary".to_string()), onclick: on_save_edit }
             }
