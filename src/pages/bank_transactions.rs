@@ -1,7 +1,9 @@
-use crate::auth::CURRENT_COMPANY_ID;
+use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
 use crate::components::common::{Alert, Button, Card, LoadingSpinner, Modal};
-use crate::models::{BankAccount, BankTransaction, OutstandingRow, Purchase};
+use crate::models::{BankAccount, BankTransaction, Customer, OutstandingRow, Purchase, Supplier};
 use crate::pages::bank_accounts::fetch_bank_accounts;
+use crate::pages::customers::fetch_customers;
+use crate::pages::suppliers::fetch_suppliers;
 use crate::pages::payments::{fetch_outstanding, fetch_supplier_outstanding};
 use crate::params;
 use dioxus::prelude::*;
@@ -407,6 +409,370 @@ pub async fn link_bank_transaction_to_purchase(
     Ok(())
 }
 
+#[cfg(feature = "server")]
+async fn resolve_shop_id(company_id: &str, shop_id: Option<String>) -> Result<String, ServerFnError> {
+    use crate::db::query;
+    if let Some(s) = shop_id.filter(|s| !s.trim().is_empty()) {
+        return Ok(s);
+    }
+    let rows = query(
+        "SELECT VALUE id FROM shop WHERE company_id = type::record($company_id) AND is_active = true ORDER BY name ASC LIMIT 1",
+        params! { "company_id" => company_id.to_string() },
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    rows.first()
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| ServerFnError::new("Няма активен обект. Изберете обект от менюто."))
+}
+
+#[server]
+#[allow(clippy::too_many_arguments)]
+pub async fn link_bank_transaction_to_customer(
+    user_id: String,
+    company_id: String,
+    tx_id: String,
+    customer_id: String,
+    create_invoice: bool,
+    description: String,
+    vat_rate: f64,
+    shop_id: Option<String>,
+) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(
+        &user_id,
+        &company_id,
+        "bank.link_customer",
+        "bank_transaction",
+        &tx_id,
+        &customer_id,
+    )
+    .await;
+    use crate::db::{fetch_one, query, transaction_multi};
+    use crate::models::Customer;
+    use crate::server::guard::require_permission;
+    require_permission(&user_id, &company_id, "payments.manage").await?;
+
+    let tx: BankTransaction = fetch_one(
+        "SELECT *, bank_account_id.name AS bank_account_name FROM ONLY type::record($tx_id)",
+        params!(tx_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Транзакцията не е намерена."))?;
+    if tx.company_id != company_id {
+        return Err(ServerFnError::new("Транзакцията е на друга фирма."));
+    }
+    if tx.status != "pending" {
+        return Err(ServerFnError::new("Транзакцията вече е обработена."));
+    }
+    if tx.direction != "in" {
+        return Err(ServerFnError::new("Само входяща транзакция може да се свърже с клиент."));
+    }
+    let customer: Customer = fetch_one(
+        "SELECT * FROM ONLY type::record($customer_id)",
+        params!(customer_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Клиентът не е намерен."))?;
+    if customer.company_id != company_id {
+        return Err(ServerFnError::new("Клиентът е на друга фирма."));
+    }
+    let (currency, rate) = crate::pages::currencies::resolve_currency_rate(
+        &company_id,
+        &tx.currency,
+        0.0,
+        &tx.date,
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let amount_eur = crate::models::round2(tx.amount / rate);
+    if amount_eur <= 0.0 {
+        return Err(ServerFnError::new("Невалидна сума на транзакцията."));
+    }
+    let contra = tx.contra_name.clone().unwrap_or_else(|| customer.name.clone());
+    let desc = description.trim().to_string();
+    let desc = if desc.is_empty() {
+        format!("Банков превод — {}", contra)
+    } else {
+        desc
+    };
+    let note = format!(
+        "Банков превод {} {}{}",
+        tx.date,
+        tx.currency,
+        tx.reference.as_deref().map(|r| format!(" · реф. {}", r)).unwrap_or_default()
+    );
+
+    if !create_invoice {
+        let matched_label = format!("Клиент {} (аванс)", customer.name);
+        let bank_rows = query(
+            "SELECT name, iban, bic FROM ONLY type::record($id)",
+            params! { "id" => tx.bank_account_id.clone() },
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+        let bank_name = bank_rows.first().and_then(|v| v.get("name")).and_then(|v| v.as_str()).unwrap_or("");
+        let advance_note = format!(
+            "{} · {}{}",
+            note,
+            bank_name,
+            if cur_is_non_eur(&tx.currency) { format!(" · {} {}", tx.amount, currency) } else { String::new() }
+        );
+        let statements = vec![
+            "CREATE customer_advance SET company_id = type::record($company_id), customer_id = type::record($customer_id), method = 'bank', amount = $amount, remaining = $amount, note = $note, user_id = type::record($user_id), created_at = time::now()".to_string(),
+            "UPDATE type::record($tx_id) SET status = 'matched', matched_kind = 'customer', matched_id = type::record($customer_id), matched_label = $matched_label".to_string(),
+        ];
+        let binds = params! {
+            "company_id" => company_id,
+            "customer_id" => customer_id,
+            "amount" => amount_eur,
+            "note" => advance_note,
+            "user_id" => user_id,
+            "tx_id" => tx_id,
+            "matched_label" => matched_label,
+        };
+        transaction_multi(statements, binds).await.map_err(ServerFnError::new)?;
+        return Ok(matched_label);
+    }
+
+    if customer.eik.as_deref().map(|e| e.trim().is_empty()).unwrap_or(true) {
+        return Err(ServerFnError::new(
+            "Клиентът няма ЕИК — попълнете ЕИК в клиента или издайте документа ръчно.",
+        ));
+    }
+    if (vat_rate - 20.0).abs() > 0.001 && (vat_rate - 9.0).abs() > 0.001 {
+        return Err(ServerFnError::new(
+            "За автоматична фактура изберете ДДС 20% или 9%. За 0% издайте ръчно с основание.",
+        ));
+    }
+    let shop = resolve_shop_id(&company_id, shop_id).await?;
+    let line = crate::models::DocLineInput {
+        product_id: String::new(),
+        name: desc.clone(),
+        unit_name: "усл.".to_string(),
+        qty: 1.0,
+        unit_price: tx.amount,
+        discount_pct: 0.0,
+        discount_mode: "pct".to_string(),
+        vat_rate,
+        unit_coeff: 1.0,
+        serial: None,
+        vat_exemption_code: None,
+    };
+    let sale = crate::pages::document_api::create_document(
+        __sess_token.clone(),
+        company_id.clone(),
+        Some(shop),
+        "invoice".to_string(),
+        Some(customer_id.clone()),
+        Some(tx.date.clone()),
+        Some(tx.date.clone()),
+        None,
+        currency.clone(),
+        Some(tx.bank_account_id.clone()),
+        rate,
+        Some("bank".to_string()),
+        Some(note),
+        vec![line],
+    )
+    .await?;
+    let inv = sale
+        .invoice_number
+        .clone()
+        .unwrap_or_else(|| format!("{:010}", sale.number));
+    let matched_label = format!("Фактура №{} · {}", inv, customer.name);
+    let sale_id = sale.id.clone().unwrap_or_default();
+    query(
+        "UPDATE type::record($tx_id) SET status = 'matched', matched_kind = 'sale', matched_id = type::record($sale_id), matched_label = $matched_label WHERE id = type::record($tx_id)",
+        params! {
+            "tx_id" => tx_id,
+            "sale_id" => sale_id,
+            "matched_label" => matched_label,
+        },
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    Ok(matched_label)
+}
+
+#[cfg(feature = "server")]
+fn cur_is_non_eur(c: &str) -> bool {
+    !c.trim().is_empty() && !c.trim().eq_ignore_ascii_case("EUR")
+}
+
+#[server]
+#[allow(clippy::too_many_arguments)]
+pub async fn link_bank_transaction_to_supplier(
+    user_id: String,
+    company_id: String,
+    tx_id: String,
+    supplier_id: String,
+    create_purchase: bool,
+    description: String,
+    vat_rate: f64,
+    shop_id: Option<String>,
+) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    crate::server::audit::log(
+        &user_id,
+        &company_id,
+        "bank.link_supplier",
+        "bank_transaction",
+        &tx_id,
+        &supplier_id,
+    )
+    .await;
+    use crate::db::{fetch_one, query, transaction_multi};
+    use crate::models::Supplier;
+    use crate::server::guard::require_permission;
+    require_permission(&user_id, &company_id, "payments.manage").await?;
+
+    let tx: BankTransaction = fetch_one(
+        "SELECT *, bank_account_id.name AS bank_account_name FROM ONLY type::record($tx_id)",
+        params!(tx_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Транзакцията не е намерена."))?;
+    if tx.company_id != company_id {
+        return Err(ServerFnError::new("Транзакцията е на друга фирма."));
+    }
+    if tx.status != "pending" {
+        return Err(ServerFnError::new("Транзакцията вече е обработена."));
+    }
+    if tx.direction != "out" {
+        return Err(ServerFnError::new("Само изходяща транзакция може да се свърже с доставчик."));
+    }
+    let supplier: Supplier = fetch_one(
+        "SELECT * FROM ONLY type::record($supplier_id)",
+        params!(supplier_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Доставчикът не е намерен."))?;
+    if supplier.company_id != company_id {
+        return Err(ServerFnError::new("Доставчикът е на друга фирма."));
+    }
+    let (currency, rate) = crate::pages::currencies::resolve_currency_rate(
+        &company_id,
+        &tx.currency,
+        0.0,
+        &tx.date,
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let amount_eur = crate::models::round2(tx.amount / rate);
+    if amount_eur <= 0.0 {
+        return Err(ServerFnError::new("Невалидна сума на транзакцията."));
+    }
+    let contra = tx.contra_name.clone().unwrap_or_else(|| supplier.name.clone());
+    let desc = description.trim().to_string();
+    let desc = if desc.is_empty() {
+        format!("Банков превод — {}", contra)
+    } else {
+        desc
+    };
+    let note = format!(
+        "Банков превод {} {}{}",
+        tx.date,
+        tx.currency,
+        tx.reference.as_deref().map(|r| format!(" · реф. {}", r)).unwrap_or_default()
+    );
+
+    if !create_purchase {
+        let matched_label = format!("Доставчик {} (без документ)", supplier.name);
+        query(
+            "UPDATE type::record($tx_id) SET status = 'matched', matched_kind = 'supplier', matched_id = type::record($supplier_id), matched_label = $matched_label WHERE id = type::record($tx_id)",
+            params! {
+                "tx_id" => tx_id,
+                "supplier_id" => supplier_id,
+                "matched_label" => matched_label,
+            },
+        )
+        .await
+        .map_err(ServerFnError::new)?;
+        return Ok(matched_label);
+    }
+
+    require_permission(&user_id, &company_id, "purchases.manage").await?;
+    if !crate::models::VAT_RATES.iter().any(|(r, _)| (*r - vat_rate).abs() < 0.001) {
+        return Err(ServerFnError::new("Невалидна ДДС ставка."));
+    }
+    let shop = resolve_shop_id(&company_id, shop_id).await?;
+    let invoice_number = tx
+        .reference
+        .clone()
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty());
+    let line = crate::models::PurchaseLineInput {
+        product_id: String::new(),
+        name: desc.clone(),
+        barcode: None,
+        qty: 1.0,
+        price: tx.amount,
+        vat_rate,
+        unit_coeff: 1.0,
+    };
+    let purchase_id = crate::pages::purchases::save_purchase(
+        __sess_token.clone(),
+        company_id.clone(),
+        shop,
+        Some(supplier_id.clone()),
+        invoice_number.clone(),
+        tx.date.clone(),
+        Some(note.clone()),
+        vec![line],
+        "purchase".to_string(),
+        currency.clone(),
+        rate,
+    )
+    .await?;
+    let purchase: Purchase = fetch_one(
+        "SELECT * FROM ONLY type::record($purchase_id)",
+        params!(purchase_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .ok_or_else(|| ServerFnError::new("Доставката не е намерена след създаване."))?;
+    let total = crate::models::round2(purchase.total);
+    let account: Option<BankAccount> = fetch_one(
+        "SELECT * FROM ONLY type::record($id)",
+        params! { "id" => tx.bank_account_id.clone() },
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+    let bank_name = account.as_ref().map(|a| a.name.clone()).or(tx.bank_account_name.clone());
+    let bank_iban = account.as_ref().and_then(|a| a.iban.clone());
+    let inv_label = invoice_number
+        .clone()
+        .map(|n| format!("фактура №{}", n))
+        .unwrap_or_else(|| format!("от {}", tx.date));
+    let matched_label = format!("Доставка {} · {}", inv_label, supplier.name);
+    let statements = vec![
+        "UPDATE type::record($purchase_id) SET status = 'received', received_at = time::now(), paid_total = $total".to_string(),
+        "CREATE supplier_payment SET purchase_id = type::record($purchase_id), supplier_id = type::record($supplier_id), method = 'bank', amount = $total, note = $note, bank_account_id = type::record($bank_account_id), bank_account_name = $bank_account_name, bank_account_iban = $bank_account_iban, created_at = time::now()".to_string(),
+        "UPDATE type::record($tx_id) SET status = 'matched', matched_kind = 'purchase', matched_id = type::record($purchase_id), matched_label = $matched_label".to_string(),
+    ];
+    let binds = params! {
+        "purchase_id" => purchase_id,
+        "supplier_id" => supplier_id,
+        "total" => total,
+        "note" => note,
+        "bank_account_id" => tx.bank_account_id.clone(),
+        "bank_account_name" => bank_name,
+        "bank_account_iban" => bank_iban,
+        "tx_id" => tx_id,
+        "matched_label" => matched_label,
+    };
+    transaction_multi(statements, binds).await.map_err(ServerFnError::new)?;
+    Ok(matched_label)
+}
+
 #[component]
 pub fn BankTransactions() -> Element {
     let mut tick = use_signal(|| 0u32);
@@ -418,6 +784,12 @@ pub fn BankTransactions() -> Element {
     let mut filter_status = use_signal(|| String::new());
     let mut link_target = use_signal(|| None::<BankTransaction>);
     let mut link_doc = use_signal(|| String::new());
+    let mut link_mode = use_signal(|| "doc".to_string());
+    let mut link_customer_id = use_signal(|| String::new());
+    let mut link_supplier_id = use_signal(|| String::new());
+    let mut link_auto_invoice = use_signal(|| false);
+    let mut link_desc = use_signal(|| String::new());
+    let mut link_vat = use_signal(|| "20".to_string());
     let mut linking = use_signal(|| false);
 
     let user_id = crate::auth::sess_token();
@@ -480,6 +852,29 @@ pub fn BankTransactions() -> Element {
         async move {
             if cid.is_empty() { return Ok(vec![]); }
             fetch_supplier_outstanding(uid, cid, None).await
+        }
+    })?;
+
+    let c_user = user_id.clone();
+    let c_company = company_id.clone();
+    let customers = use_server_future(move || {
+        let _ = tick();
+        let uid = c_user.clone();
+        let cid = c_company.clone();
+        async move {
+            if cid.is_empty() { return Ok(vec![]); }
+            fetch_customers(uid, cid).await
+        }
+    })?;
+    let sp_user = user_id.clone();
+    let sp_company = company_id.clone();
+    let suppliers = use_server_future(move || {
+        let _ = tick();
+        let uid = sp_user.clone();
+        let cid = sp_company.clone();
+        async move {
+            if cid.is_empty() { return Ok(vec![]); }
+            fetch_suppliers(uid, cid).await
         }
     })?;
 
@@ -547,25 +942,56 @@ pub fn BankTransactions() -> Element {
         let cid = l_company.clone();
         let Some(tx) = link_target() else { return; };
         let tx_id = tx.id.clone().unwrap_or_default();
+        let mode = link_mode();
+        let shop_id = CURRENT_SHOP_ID.read().clone();
         let doc_id = link_doc();
-        if doc_id.is_empty() {
+        let customer_id = link_customer_id();
+        let supplier_id = link_supplier_id();
+        let auto_create = link_auto_invoice();
+        let desc = link_desc();
+        let vat = link_vat().parse::<f64>().unwrap_or(20.0);
+        if mode == "doc" && doc_id.is_empty() {
             error.set(Some("Изберете документ за свързване.".to_string()));
+            return;
+        }
+        if tx.direction == "in" && mode == "customer" && customer_id.is_empty() {
+            error.set(Some("Изберете клиент.".to_string()));
+            return;
+        }
+        if tx.direction == "out" && mode == "supplier" && supplier_id.is_empty() {
+            error.set(Some("Изберете доставчик.".to_string()));
             return;
         }
         linking.set(true);
         error.set(None);
         spawn(async move {
-            let res = if tx.direction == "in" {
-                link_bank_transaction_to_sale(uid, cid, tx_id, doc_id).await
+            let res: Result<String, ServerFnError> = if tx.direction == "in" {
+                if mode == "customer" {
+                    link_bank_transaction_to_customer(
+                        uid, cid, tx_id, customer_id, auto_create, desc, vat, shop_id,
+                    )
+                    .await
+                } else {
+                    link_bank_transaction_to_sale(uid, cid, tx_id, doc_id)
+                        .await
+                        .map(|_| "Плащането е записано по документа.".to_string())
+                }
+            } else if mode == "supplier" {
+                link_bank_transaction_to_supplier(
+                    uid, cid, tx_id, supplier_id, auto_create, desc, vat, shop_id,
+                )
+                .await
             } else {
-                link_bank_transaction_to_purchase(uid, cid, tx_id, doc_id).await
+                link_bank_transaction_to_purchase(uid, cid, tx_id, doc_id)
+                    .await
+                    .map(|_| "Плащането е записано по доставката.".to_string())
             };
             linking.set(false);
             match res {
-                Ok(()) => {
+                Ok(label) => {
                     link_target.set(None);
                     link_doc.set(String::new());
-                    notice.set(Some("Транзакцията е свързана и плащането е записано.".to_string()));
+                    notice.set(Some(format!("Транзакцията е свързана: {}", label)));
                     tick += 1;
                 }
                 Err(e) => error.set(Some(e.to_string())),
@@ -608,6 +1034,57 @@ pub fn BankTransactions() -> Element {
                 crate::models::round2(p.total - p.paid_total)
             );
             (p.id.clone().unwrap_or_default(), label)
+        })
+        .collect();
+    let customer_list: Vec<Customer> = match &*customers.read() {
+        Some(Ok(list)) => list.clone(),
+        _ => vec![],
+    };
+    let supplier_list: Vec<Supplier> = match &*suppliers.read() {
+        Some(Ok(list)) => list.clone(),
+        _ => vec![],
+    };
+    let customer_items: Vec<(String, String)> = customer_list
+        .iter()
+        .map(|c| (c.id.clone().unwrap_or_default(), c.name.clone()))
+        .collect();
+    let supplier_items: Vec<(String, String)> = supplier_list
+        .iter()
+        .map(|s| (s.id.clone().unwrap_or_default(), s.name.clone()))
+        .collect();
+    let link_tx_name = link_target()
+        .and_then(|tx| tx.contra_name)
+        .unwrap_or_default();
+    let mut sorted_customers: Vec<(String, String, f64)> = customer_items
+        .iter()
+        .map(|(id, name)| (id.clone(), name.clone(), crate::translit::similarity(&link_tx_name, name)))
+        .collect();
+    sorted_customers.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    let customer_link_options: Vec<(String, String)> = sorted_customers
+        .iter()
+        .map(|(id, name, score)| {
+            let label = if *score >= 0.6 {
+                format!("{} · съвпадение {:.0}%", name, score * 100.0)
+            } else {
+                name.clone()
+            };
+            (id.clone(), label)
+        })
+        .collect();
+    let mut sorted_suppliers: Vec<(String, String, f64)> = supplier_items
+        .iter()
+        .map(|(id, name)| (id.clone(), name.clone(), crate::translit::similarity(&link_tx_name, name)))
+        .collect();
+    sorted_suppliers.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    let supplier_link_options: Vec<(String, String)> = sorted_suppliers
+        .iter()
+        .map(|(id, name, score)| {
+            let label = if *score >= 0.6 {
+                format!("{} · съвпадение {:.0}%", name, score * 100.0)
+            } else {
+                name.clone()
+            };
+            (id.clone(), label)
         })
         .collect();
 
@@ -707,6 +1184,33 @@ pub fn BankTransactions() -> Element {
                                             let cid_ign = company_id.clone();
                                             let uid_res = user_id.clone();
                                             let cid_res = company_id.clone();
+                                            let contra_q = tx.contra_name.clone().unwrap_or_default();
+                                            let best_hint: Option<(String, f64)> = if is_in {
+                                                crate::translit::best_match(&contra_q, &customer_items)
+                                                    .map(|(_, n, s)| (n, s * 100.0))
+                                            } else {
+                                                crate::translit::best_match(&contra_q, &supplier_items)
+                                                    .map(|(_, n, s)| (n, s * 100.0))
+                                            };
+                                            let best_cust_row = if is_in {
+                                                crate::translit::best_match(&contra_q, &customer_items)
+                                                    .map(|(id, _, _)| id)
+                                                    .unwrap_or_default()
+                                            } else {
+                                                String::new()
+                                            };
+                                            let best_sup_row = if !is_in {
+                                                crate::translit::best_match(&contra_q, &supplier_items)
+                                                    .map(|(id, _, _)| id)
+                                                    .unwrap_or_default()
+                                            } else {
+                                                String::new()
+                                            };
+                                            let default_desc_row = tx
+                                                .description
+                                                .clone()
+                                                .filter(|d| !d.trim().is_empty())
+                                                .unwrap_or_else(|| format!("Банков превод — {}", contra_q));
                                             rsx! {
                                                 tr { key: "{tid}",
                                                     td { "{tx.date}" }
@@ -726,6 +1230,11 @@ pub fn BankTransactions() -> Element {
                                                         div { style: "font-weight: 600;", "{tx.contra_name.clone().unwrap_or_else(|| \"—\".to_string())}" }
                                                         if let Some(acc) = tx.contra_account.as_deref().filter(|a| !a.trim().is_empty()) {
                                                             div { style: "font-size: 11px; color: #7f8c8d;", "{acc}" }
+                                                        }
+                                                        if let Some((mname, score_pct)) = best_hint {
+                                                            div { style: "font-size: 11px; color: #1e8449; margin-top: 2px;",
+                                                                "Съвпадение: {mname} ({score_pct:.0}%)"
+                                                            }
                                                         }
                                                     }
                                                     td { style: "font-size: 12px; max-width: 320px;",
@@ -757,6 +1266,12 @@ pub fn BankTransactions() -> Element {
                                                                     variant: Some("primary".to_string()),
                                                                     onclick: move |_| {
                                                                         link_doc.set(String::new());
+                                                                        link_mode.set("doc".to_string());
+                                                                        link_customer_id.set(best_cust_row.clone());
+                                                                        link_supplier_id.set(best_sup_row.clone());
+                                                                        link_auto_invoice.set(false);
+                                                                        link_vat.set("20".to_string());
+                                                                        link_desc.set(default_desc_row.clone());
                                                                         error.set(None);
                                                                         link_target.set(Some(tx_row.clone()));
                                                                     }
@@ -825,40 +1340,169 @@ pub fn BankTransactions() -> Element {
                 }
             }
             if link_target().map(|tx| tx.direction == "in").unwrap_or(false) {
-                div { class: "form-group",
-                    label { class: "form-label", "Неплатена продажба / документ" }
-                    select {
-                        class: "form-input",
-                        value: "{link_doc}",
-                        onchange: move |e| link_doc.set(e.value()),
-                        option { value: "", "Изберете документ..." }
-                        for (rid, rlabel) in sales_options.iter() {
-                            option {
-                                value: "{rid}",
-                                selected: link_doc() == *rid,
-                                "{rlabel}"
+                    div { style: "display: flex; gap: 8px; margin-bottom: 12px;",
+                        button {
+                            class: if link_mode() == "doc" { "btn btn-primary" } else { "btn btn-secondary" },
+                            r#type: "button",
+                            onclick: move |_| link_mode.set("doc".to_string()),
+                            "Съществуваща продажба"
+                        }
+                        button {
+                            class: if link_mode() == "customer" { "btn btn-primary" } else { "btn btn-secondary" },
+                            r#type: "button",
+                            onclick: move |_| link_mode.set("customer".to_string()),
+                            "Клиент (без фактура)"
+                        }
+                    }
+                    if link_mode() == "doc" {
+                        div { class: "form-group",
+                            label { class: "form-label", "Неплатена продажба / документ" }
+                            select {
+                                class: "form-input",
+                                value: "{link_doc}",
+                                onchange: move |e| link_doc.set(e.value()),
+                                option { value: "", "Изберете документ..." }
+                                for (rid, rlabel) in sales_options.iter() {
+                                    option { value: "{rid}", selected: link_doc() == *rid, "{rlabel}" }
+                                }
+                            }
+                        }
+                    } else if customer_link_options.is_empty() {
+                        Alert { message: "Няма дефинирани клиенти. Добавете клиент в „Клиенти“.".to_string(), alert_type: Some("warning".to_string()) }
+                    } else {
+                        div { class: "form-group",
+                            label { class: "form-label", "Клиент (подредени по съвпадение на името)" }
+                            select {
+                                class: "form-input",
+                                value: "{link_customer_id}",
+                                onchange: move |e| link_customer_id.set(e.value()),
+                                option { value: "", "Изберете клиент..." }
+                                for (cid, clabel) in customer_link_options.iter() {
+                                    option { value: "{cid}", selected: link_customer_id() == *cid, "{clabel}" }
+                                }
+                            }
+                        }
+                        div { style: "display: flex; align-items: center; gap: 8px; margin-bottom: 10px;",
+                            input {
+                                r#type: "checkbox",
+                                checked: link_auto_invoice(),
+                                onchange: move |e| link_auto_invoice.set(e.checked()),
+                            }
+                            label { style: "font-size: 13px; font-weight: 600; cursor: pointer;",
+                                "Автоматично издаване на фактура за сумата"
+                            }
+                        }
+                        if link_auto_invoice() {
+                            div { class: "form-group",
+                                label { class: "form-label", "Описание на фактурата" }
+                                input {
+                                    class: "form-input",
+                                    value: "{link_desc}",
+                                    oninput: move |e| link_desc.set(e.value()),
+                                }
+                            }
+                            div { class: "form-group", style: "max-width: 180px;",
+                                label { class: "form-label", "ДДС ставка" }
+                                select {
+                                    class: "form-input",
+                                    value: "{link_vat}",
+                                    onchange: move |e| link_vat.set(e.value()),
+                                    option { value: "20", selected: link_vat() == "20", "20%" }
+                                    option { value: "9", selected: link_vat() == "9", "9%" }
+                                }
+                            }
+                            p { style: "font-size: 11px; color: #7f8c8d; margin: 0;",
+                                "Фактурата се издава на името на клиента и е платена банков превод. Клиентът трябва да има ЕИК."
+                            }
+                        } else {
+                            p { style: "font-size: 11px; color: #7f8c8d; margin: 0;",
+                                "Сумата се записва като банков аванс на клиента, без издадена фактура."
+                            }
+                        }
+                    }
+                } else {
+                    div { style: "display: flex; gap: 8px; margin-bottom: 12px;",
+                        button {
+                            class: if link_mode() == "doc" { "btn btn-primary" } else { "btn btn-secondary" },
+                            r#type: "button",
+                            onclick: move |_| link_mode.set("doc".to_string()),
+                            "Съществуваща доставка"
+                        }
+                        button {
+                            class: if link_mode() == "supplier" { "btn btn-primary" } else { "btn btn-secondary" },
+                            r#type: "button",
+                            onclick: move |_| link_mode.set("supplier".to_string()),
+                            "Доставчик (без документ)"
+                        }
+                    }
+                    if link_mode() == "doc" {
+                        div { class: "form-group",
+                            label { class: "form-label", "Неплатена доставка / фактура" }
+                            select {
+                                class: "form-input",
+                                value: "{link_doc}",
+                                onchange: move |e| link_doc.set(e.value()),
+                                option { value: "", "Изберете доставка..." }
+                                for (pid, plabel) in purchase_options.iter() {
+                                    option { value: "{pid}", selected: link_doc() == *pid, "{plabel}" }
+                                }
+                            }
+                        }
+                    } else if supplier_link_options.is_empty() {
+                        Alert { message: "Няма дефинирани доставчици. Добавете доставчик в „Доставчици“.".to_string(), alert_type: Some("warning".to_string()) }
+                    } else {
+                        div { class: "form-group",
+                            label { class: "form-label", "Доставчик (подредени по съвпадение на името)" }
+                            select {
+                                class: "form-input",
+                                value: "{link_supplier_id}",
+                                onchange: move |e| link_supplier_id.set(e.value()),
+                                option { value: "", "Изберете доставчик..." }
+                                for (sid, slabel) in supplier_link_options.iter() {
+                                    option { value: "{sid}", selected: link_supplier_id() == *sid, "{slabel}" }
+                                }
+                            }
+                        }
+                        div { style: "display: flex; align-items: center; gap: 8px; margin-bottom: 10px;",
+                            input {
+                                r#type: "checkbox",
+                                checked: link_auto_invoice(),
+                                onchange: move |e| link_auto_invoice.set(e.checked()),
+                            }
+                            label { style: "font-size: 13px; font-weight: 600; cursor: pointer;",
+                                "Автоматично създаване на доставка за сумата"
+                            }
+                        }
+                        if link_auto_invoice() {
+                            div { class: "form-group",
+                                label { class: "form-label", "Описание на доставката" }
+                                input {
+                                    class: "form-input",
+                                    value: "{link_desc}",
+                                    oninput: move |e| link_desc.set(e.value()),
+                                }
+                            }
+                            div { class: "form-group", style: "max-width: 180px;",
+                                label { class: "form-label", "ДДС ставка" }
+                                select {
+                                    class: "form-input",
+                                    value: "{link_vat}",
+                                    onchange: move |e| link_vat.set(e.value()),
+                                    option { value: "20", selected: link_vat() == "20", "20%" }
+                                    option { value: "9", selected: link_vat() == "9", "9%" }
+                                    option { value: "0", selected: link_vat() == "0", "0%" }
+                                }
+                            }
+                            p { style: "font-size: 11px; color: #7f8c8d; margin: 0;",
+                                "Създава се приета доставка към доставчика и плащане по банков път."
+                            }
+                        } else {
+                            p { style: "font-size: 11px; color: #7f8c8d; margin: 0;",
+                                "Транзакцията се свързва към доставчика без създаване на доставка."
                             }
                         }
                     }
                 }
-            } else {
-                div { class: "form-group",
-                    label { class: "form-label", "Неплатена доставка / фактура" }
-                    select {
-                        class: "form-input",
-                        value: "{link_doc}",
-                        onchange: move |e| link_doc.set(e.value()),
-                        option { value: "", "Изберете доставка..." }
-                        for (pid, plabel) in purchase_options.iter() {
-                            option {
-                                value: "{pid}",
-                                selected: link_doc() == *pid,
-                                "{plabel}"
-                            }
-                        }
-                    }
-                }
-            }
             div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
                 Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| link_target.set(None) }
                 Button {

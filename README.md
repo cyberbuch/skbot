@@ -47,7 +47,11 @@ License: **BSD-3-Clause** — see [LICENSE](LICENSE).
   account with duplicate protection and lets you link incoming transfers to
   customer sales or outgoing payments to supplier deliveries, recording the
   payment and marking the bank transaction as matched (not full double-entry
-  accounting — focused on who was paid and for which document).
+  accounting — focused on who was paid and for which document). Transactions
+  can also be linked to a customer/supplier without an invoice (customer
+  advance or supplier without document) with optional automatic creation of an
+  invoice/delivery for the amount; counterparty suggestions match Cyrillic and
+  Latin company names via Bulgarian transliteration (Wise/Revolut, etc.).
 - **AI scan**: turn a photo, PDF or UBL XML of a purchase invoice into a draft
   delivery (Mistral OCR + chat); the supplier is resolved by EIK/name or via VIES,
   and recognised descriptions bind to products (self-learning). API key in Settings.

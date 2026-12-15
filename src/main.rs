@@ -11,6 +11,7 @@ mod pages;
 mod pricing;
 mod ubl_standards;
 mod server;
+mod translit;
 mod validate;
 
 #[cfg(feature = "server")]
