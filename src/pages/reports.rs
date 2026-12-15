@@ -822,6 +822,7 @@ pub fn Reports() -> Element {
     let mut defaults_set = use_signal(|| false);
     let mut group_filter = use_signal(|| String::new());
     let mut chrono_desc = use_signal(|| true);
+    let mut active_tab = use_signal(|| "overview".to_string());
 
     let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
@@ -1137,6 +1138,7 @@ pub fn Reports() -> Element {
             "@media print {{
                 @page {{ size: A4 landscape; margin: 10mm; }}
                 .report-print-header {{ display: block !important; }}
+                .report-tab-panel {{ display: block !important; }}
                 .report-scroll {{ max-height: none !important; overflow: visible !important; }}
                 .report-grid-2 {{ display: block !important; }}
                 .report-summary-grid {{ display: flex !important; flex-wrap: wrap; gap: 8px; }}
@@ -1208,7 +1210,28 @@ pub fn Reports() -> Element {
                     SummaryCard { label: "Разходи".to_string(), value: format!("{:.2} €", d.expenses_total), color: "#e67e22" }
                 }
 
-                div { class: "report-grid-2", style: "display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start;",
+                div { class: "report-tabs no-print", style: "display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;",
+                    for (key, label) in [
+                        ("overview", "Обобщение"),
+                        ("customers", "Клиенти"),
+                        ("suppliers", "Доставчици"),
+                        ("products", "Стоки"),
+                        ("turnover", "Обороти по дни"),
+                        ("chronology", "Хронология"),
+                    ] {
+                        button {
+                            key: "{key}",
+                            class: if active_tab() == key { "btn btn-primary" } else { "btn btn-secondary" },
+                            style: "padding: 8px 16px;",
+                            onclick: move |_| active_tab.set(key.to_string()),
+                            "{label}"
+                        }
+                    }
+                }
+
+                div {
+                    class: "report-tab-panel report-grid-2",
+                    style: if active_tab() == "overview" { "display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start;" } else { "display: none;" },
                     Card { title: Some("По метод на плащане".to_string()),
                         ReportTable { rows: d.by_method.clone(), show_qty: false }
                     }
@@ -1235,21 +1258,43 @@ pub fn Reports() -> Element {
                     }
                 }
 
-                div { style: "margin-top: 16px;",
+                div {
+                    class: "report-tab-panel",
+                    style: if active_tab() == "customers" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Справка по контрагенти — клиенти".to_string()),
                         CounterpartyTable { rows: d.by_customer.clone(), kind: "customer".to_string() }
                     }
+                }
+
+                div {
+                    class: "report-tab-panel",
+                    style: if active_tab() == "suppliers" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Справка по контрагенти — доставчици".to_string()),
                         CounterpartyTable { rows: d.by_supplier.clone(), kind: "supplier".to_string() }
                     }
+                }
+
+                div {
+                    class: "report-tab-panel",
+                    style: if active_tab() == "products" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Стоки — продажби, връщания, доставки, печалба и наличност".to_string()),
                         ProductsTable { rows: d.products.clone() }
                     }
+                }
+
+                div {
+                    class: "report-tab-panel",
+                    style: if active_tab() == "turnover" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Обороти по дни".to_string()),
                         DailyTurnoverTable { rows: d.turnover_daily.clone() }
                     }
+                }
+
+                div {
+                    class: "report-tab-panel",
+                    style: if active_tab() == "chronology" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Хронология на документите и разходите".to_string()),
-                        div { style: "display:flex;justify-content:flex-end;margin-bottom:8px;",
+                        div { class: "no-print", style: "display:flex;justify-content:flex-end;margin-bottom:8px;",
                             Button {
                                 text: if chrono_desc() { "Посока: най-нови първо".to_string() } else { "Посока: най-стари първо".to_string() },
                                 variant: Some("secondary".to_string()),
