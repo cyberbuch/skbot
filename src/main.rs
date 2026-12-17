@@ -80,7 +80,7 @@ use pages::users::Users;
 use pages::vat_reports::VatReports;
 use pages::wallets::Wallets;
 
-use auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER, SESSION_TOKEN};
+use auth::{APP_THEME, CURRENT_COMPANY_ID, CURRENT_SHOP_ID, CURRENT_USER, SESSION_TOKEN};
 
 #[derive(Clone, Routable, Debug, PartialEq)]
 enum Route {
@@ -424,7 +424,7 @@ fn AppLayout() -> Element {
                 }
 
                 div { style: "padding: 10px 20px; margin-bottom: 10px; display: flex; align-items: center; gap: 10px;",
-                    div { style: "width: 34px; height: 34px; background: linear-gradient(135deg, #3498db 0%, #2980b9 100%); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; color: white; font-size: 14px;",
+                    div { style: "width: 34px; height: 34px; background: linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 100%); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; color: var(--on-accent); font-size: 14px;",
                         "{user_name.chars().next().unwrap_or('?')}"
                     }
                     div {
@@ -432,6 +432,19 @@ fn AppLayout() -> Element {
                     }
                 }
 
+                div { style: "padding: 0 20px 12px;",
+                    button {
+                        class: "nav-link",
+                        style: "width: 100%; text-align: left; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.13); color: #e6f1f4; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500;",
+                        onclick: move |_| {
+                            let next = if APP_THEME.peek().as_str() == "dark" { "light" } else { "dark" };
+                            *APP_THEME.write() = next.to_string();
+                            #[cfg(feature = "web")]
+                            crate::auth::apply_theme(next, true);
+                        },
+                        if APP_THEME.read().as_str() == "dark" { "☀️ Светла тема" } else { "🌙 Тъмна тема" }
+                    }
+                }
                 SuspenseBoundary {
                     fallback: move |_| rsx! { div { style: "padding: 10px 20px; color: #7f8c8d; font-size: 12px;", "Зареждане на фирми..." } },
                     CompanySelector {}
@@ -512,7 +525,7 @@ fn AppLayout() -> Element {
                 }
 
                 div {
-                    style: "padding: 20px; border-top: 1px solid #34495e;",
+                    style: "padding: 20px; border-top: 1px solid rgba(255,255,255,0.08);",
                     button {
                         class: "nav-link",
                         style: "width: 100%; text-align: left; background: rgba(231,76,60,0.08); border: 1px solid rgba(231,76,60,0.35); color: #ff6b6b; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500;",
@@ -532,7 +545,7 @@ fn AppLayout() -> Element {
                 }
             }
             main {
-                style: "flex: 1; margin-left: 250px; background: #f0f2f5; min-height: 100vh;",
+                style: "flex: 1; margin-left: 250px; background: var(--bg); min-height: 100vh;",
                 div {
                     class: "container",
                     SuspenseBoundary {
@@ -574,6 +587,9 @@ fn App() -> Element {
 
         #[cfg(feature = "web")]
         {
+            let saved_theme = crate::auth::theme_from_storage();
+            *APP_THEME.write() = saved_theme.clone();
+            crate::auth::apply_theme(&saved_theme, false);
             if let Some(window) = web_sys::window() {
                 if let Ok(Some(storage)) = window.local_storage() {
                     if let Ok(Some(token)) = storage.get_item("skpos_token") {

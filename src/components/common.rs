@@ -2,16 +2,16 @@ use dioxus::prelude::*;
 
 #[component]
 pub fn Alert(message: String, alert_type: Option<String>) -> Element {
-    let (bg, fg, border) = match alert_type.as_deref() {
-        Some("success") => ("#e8f8f0", "#1e8449", "#d5f5e3"),
-        Some("danger") => ("#fdedec", "#943126", "#fadbd8"),
-        Some("warning") => ("#fef9e7", "#9a7d0a", "#fcf3cf"),
-        _ => ("#eaf2f8", "#2471a3", "#d4e6f1"),
+    let kind = match alert_type.as_deref() {
+        Some("success") => "success",
+        Some("danger") => "error",
+        Some("warning") => "warning",
+        _ => "info",
     };
 
     rsx! {
         div {
-            style: "padding: 13px 17px; margin-bottom: 1rem; border: 1px solid {border}; border-radius: 8px; background-color: {bg}; color: {fg}; font-size: 13.5px; font-weight: 500;",
+            class: "alert alert-{kind}",
             role: "alert",
             {message}
         }
@@ -63,18 +63,17 @@ pub fn Button(
     let btn_type = button_type.unwrap_or_else(|| "button".to_string());
     let is_disabled = disabled.unwrap_or(false);
 
-    let bg = match variant.as_deref() {
-        Some("primary") => "#3498db",
-        Some("secondary") => "#95a5a6",
-        Some("danger") => "#e74c3c",
-        Some("success") => "#2ecc71",
-        Some("warning") => "#f39c12",
-        _ => "#3498db",
+    let variant_class = match variant.as_deref() {
+        Some("secondary") => "btn-secondary",
+        Some("danger") => "btn-danger",
+        Some("success") => "btn-success",
+        Some("warning") => "btn-warning",
+        Some("primary") | _ => "btn-primary",
     };
 
     rsx! {
         button {
-            style: "padding: 9px 18px; background: {bg}; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 13.5px; font-weight: 600; letter-spacing: 0.2px; opacity: if {is_disabled} {{ 0.55 }} else {{ 1.0 }}; pointer-events: if {is_disabled} {{ \"none\" }} else {{ \"auto\" }}; box-shadow: 0 1px 2px rgba(0,0,0,0.05); transition: all 0.15s ease;",
+            class: "btn {variant_class}",
             r#type: "{btn_type}",
             disabled: is_disabled,
             onclick: move |e| onclick.call(e),
