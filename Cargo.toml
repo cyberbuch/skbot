@@ -21,12 +21,15 @@ zfp = { path = "zfp", optional = true }
 surrealdb = { version = "4.1", features = ["protocol-http"], optional = true }
 rust_xlsxwriter = { version = "0.93.0", optional = true }
 base64 = { version = "0.22", optional = true }
-web-sys = { version = "0.3", features = ["Storage", "Window", "Document", "Blob", "Url", "HtmlAnchorElement", "Request", "RequestInit", "RequestMode", "Response", "Headers", "File", "FileReader", "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "Navigator", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "HtmlVideoElement"], optional = true }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"], optional = true }
+hmac = { version = "0.12", optional = true }
+sha2 = { version = "0.10", optional = true }
+web-sys = { version = "0.3", features = ["Storage", "Window", "Document", "Location", "Blob", "Url", "HtmlAnchorElement", "Request", "RequestInit", "RequestMode", "Response", "Headers", "File", "FileReader", "HtmlImageElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "Navigator", "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "HtmlVideoElement"], optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
 
 [features]
 default = []
-server = ["dioxus/server", "dep:reqwest", "dep:bcrypt", "dep:dotenvy", "dep:tokio", "dep:zfp", "dep:rust_xlsxwriter", "dep:base64", "dep:surrealdb"]
+server = ["dioxus/server", "dep:reqwest", "dep:bcrypt", "dep:dotenvy", "dep:tokio", "dep:zfp", "dep:rust_xlsxwriter", "dep:base64", "dep:surrealdb", "dep:lettre", "dep:hmac", "dep:sha2"]
 web = ["dioxus/web", "dep:web-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys"]

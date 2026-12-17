@@ -1308,6 +1308,16 @@ pub struct PurchaseLine {
     pub location_name: Option<String>,
 }
 
+/// Файл от S3 кошчето за архиви.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct S3BackupInfo {
+    pub key: String,
+    pub file_name: String,
+    pub size: i64,
+    pub last_modified: String,
+}
+
 /// Договор: абонамент с периодично фактуриране или проект с график.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]

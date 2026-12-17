@@ -34,6 +34,11 @@ fn new_token() -> String {
     s
 }
 
+/// Random hex token for password reset / one-time links.
+pub fn random_token() -> String {
+    new_token()
+}
+
 /// Create a new session for the user and return its token.
 pub async fn issue(user_id: &str) -> Result<String, ServerFnError> {
     let token = new_token();

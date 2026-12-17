@@ -54,7 +54,7 @@ use pages::fiscal::Fiscal;
 use pages::invoice_print::InvoicePrint;
 use pages::kitchen::Kitchen;
 use pages::locations::Locations;
-use pages::login::Login;
+use pages::login::{Login, ResetPassword};
 use pages::pos::Pos;
 use pages::payments::Payments;
 use pages::price_lists::PriceLists;
@@ -166,6 +166,8 @@ enum Route {
     #[route("/fiscal")]
     Fiscal {},
     #[end_layout]
+    #[route("/reset-password/:token")]
+    ResetPassword { token: String },
     #[route("/login")]
     Login {},
 }

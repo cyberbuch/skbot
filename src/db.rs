@@ -352,6 +352,39 @@ async fn run_migrations() -> Result<()> {
     Ok(())
 }
 
+
+/// Export the full SurrealDB namespace/database as a `.surql` dump (for S3 backups).
+pub async fn export_database() -> Result<Vec<u8>> {
+    let url = format!("{}/export", CONFIG.url);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| AppError::Database(format!("HTTP client error: {}", e)))?;
+    let resp = client
+        .get(&url)
+        .basic_auth(&CONFIG.user, Some(&CONFIG.pass))
+        .header("Surreal-NS", &CONFIG.ns)
+        .header("Surreal-DB", &CONFIG.db)
+        .header("Accept", "text/plain")
+        .send()
+        .await
+        .map_err(|e| AppError::Database(format!("Export request failed: {}", e)))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(AppError::Database(format!(
+            "Export failed ({}): {}",
+            status,
+            body.chars().take(300).collect::<String>()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::Database(format!("Export read failed: {}", e)))?;
+    Ok(bytes.to_vec())
+}
+
 async fn seed_admin() -> Result<()> {
     let rows = query("SELECT count() FROM user GROUP ALL", params!()).await?;
     let count = rows
