@@ -190,6 +190,8 @@ pub fn Stock() -> Element {
     let mut note = use_signal(|| String::new());
     let mut search = use_signal(|| String::new());
     let mut low_only = use_signal(|| false);
+    let mut move_kind = use_signal(|| String::new());
+    let mut move_q = use_signal(|| String::new());
     let mut show_moves = use_signal(|| false);
     let mut show_batches = use_signal(|| false);
     let mut show_take = use_signal(|| false);
@@ -757,20 +759,64 @@ pub fn Stock() -> Element {
         if show_moves() {
             Card { title: Some("Последни движения".to_string()),
                 match &*moves.read() {
-                    Some(Ok(list)) => rsx! {
+                    Some(Ok(list)) => {
+                        let fq = move_q().to_lowercase();
+                        let fk = move_kind();
+                        let kind_label = |k: &str| -> String {
+                            match k {
+                                "sale" => "Продажба".to_string(),
+                                "sale_edit" => "Редакция продажба".to_string(),
+                                "void" => "Анулиране".to_string(),
+                                "return" => "Връщане".to_string(),
+                                "purchase" => "Доставка".to_string(),
+                                "transfer" => "Трансфер".to_string(),
+                                "revision" => "Ревизия".to_string(),
+                                "adjustment" => "Корекция".to_string(),
+                                other => other.to_string(),
+                            }
+                        };
+                        rsx! {
+                        div { style: "display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap;",
+                            input {
+                                class: "form-input",
+                                style: "max-width: 240px;",
+                                placeholder: "Филтър по продукт...",
+                                value: "{move_q}",
+                                oninput: move |e| move_q.set(e.value()),
+                            }
+                            select {
+                                class: "form-input",
+                                style: "max-width: 230px;",
+                                value: "{move_kind}",
+                                onchange: move |e| move_kind.set(e.value()),
+                                option { value: "", "Всички типове" }
+                                option { value: "sale", "Продажба" }
+                                option { value: "sale_edit", "Редакция продажба" }
+                                option { value: "void", "Анулиране" }
+                                option { value: "purchase", "Доставка" }
+                                option { value: "return", "Връщане" }
+                                option { value: "transfer", "Трансфер" }
+                                option { value: "revision", "Ревизия" }
+                                option { value: "adjustment", "Корекция" }
+                            }
+                        }
                         table { class: "table",
                             thead { tr { th { "Дата" } th { "Продукт" } th { "Количество" } th { "Тип" } th { "Бележка" } } }
                             tbody {
-                                for m in list.iter() {
+                                for m in list.iter().filter(|m| {
+                                    (fk.is_empty() || m.kind == fk)
+                                        && (fq.is_empty() || m.product_name.clone().unwrap_or_default().to_lowercase().contains(&fq))
+                                }) {
                                     tr { key: "{m.id.clone().unwrap_or_default()}",
                                         td { "{m.created_at.clone().unwrap_or_default()}" }
                                         td { "{m.product_name.clone().unwrap_or_default()}" }
                                         td { "{m.qty:+.3}" }
-                                        td { "{m.kind}" }
+                                        td { "{kind_label(&m.kind)}" }
                                         td { "{m.note.clone().unwrap_or_default()}" }
                                     }
                                 }
                             }
+                        }
                         }
                     },
                     Some(Err(e)) => rsx! { Alert { message: e.to_string(), alert_type: Some("danger".to_string()) } },

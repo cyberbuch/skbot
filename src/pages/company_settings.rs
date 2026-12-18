@@ -142,6 +142,7 @@ pub fn CompanySettings() -> Element {
                                 ("fifo".to_string(), "FIFO — най-стара партида първа".to_string()),
                                 ("lifo".to_string(), "LIFO — най-нова партида първа".to_string()),
                                 ("fefo".to_string(), "FEFO — най-ранен срок на годност първи".to_string()),
+                                ("avg".to_string(), "Средно-претеглена — пропорционално от всички партиди".to_string()),
                                 ("manual".to_string(), "Ръчно — без автоматично разпределение".to_string()),
                             ],
                         }

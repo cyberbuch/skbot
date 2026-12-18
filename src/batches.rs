@@ -45,9 +45,36 @@ pub fn effective_method(method: &str, track_expiry: bool) -> &str {
 /// План за консумация на `need` основни единици по зададения метод.
 /// Връща (batch_id, взето). "manual" → без автоматично разпределение.
 /// FEFO: срок на годност нарастващ, партиди без срок — последни; при равен срок — FIFO.
+/// AVG (средно-претеглена): пропорционално на остатъка от всички партиди.
 pub fn plan_allocation(mut batches: Vec<BatchRef>, need: f64, method: &str) -> Vec<(String, f64)> {
     if !need.is_finite() || need <= 0.0 || method == "manual" {
         return vec![];
+    }
+    if method == "avg" {
+        let total: f64 = batches.iter().map(|b| b.qty).sum();
+        if total <= 0.0 {
+            return vec![];
+        }
+        let n = batches.len();
+        let mut out = vec![];
+        let mut left = need;
+        for (i, b) in batches.into_iter().enumerate() {
+            if left <= 0.0 {
+                break;
+            }
+            // последната партида поема остатъка (защита от закръгляне)
+            let take = if i + 1 == n {
+                left
+            } else {
+                round2(need * b.qty / total).min(b.qty).min(left)
+            };
+            let take = round2(take);
+            if take > 0.0 {
+                out.push((b.id, take));
+                left = round2(left - take);
+            }
+        }
+        return out;
     }
     match method {
         "lifo" => batches.sort_by(|a, b| b.seq.cmp(&a.seq)),
@@ -122,6 +149,22 @@ mod tests {
         assert_eq!(effective_method("lifo", true), "fefo");
         assert_eq!(effective_method("manual", true), "manual");
         assert_eq!(effective_method("fifo", false), "fifo");
+    }
+
+    #[test]
+    fn avg_allocates_proportionally() {
+        let bs = vec![b("a", 10.0, None, 1), b("b", 30.0, None, 2), b("c", 60.0, None, 3)];
+        let plan = plan_allocation(bs, 10.0, "avg");
+        // 10% от всяка: a=1, b=3, c=6 (c поема остатъка)
+        assert_eq!(plan, vec![("a".to_string(), 1.0), ("b".to_string(), 3.0), ("c".to_string(), 6.0)]);
+        let sum: f64 = plan.iter().map(|(_, q)| q).sum();
+        assert!((sum - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn avg_empty_when_no_stock() {
+        assert!(plan_allocation(vec![], 5.0, "avg").is_empty());
+        assert!(plan_allocation(vec![b("a", 0.0, None, 1)], 5.0, "avg").is_empty());
     }
 
     #[test]
