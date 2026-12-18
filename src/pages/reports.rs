@@ -4,6 +4,15 @@ use crate::models::{ChronologyRow, CounterpartyRow, ProductReportRow, ReportData
 use crate::params;
 use dioxus::prelude::*;
 
+const REPORT_TABS: [(&str, &str); 6] = [
+    ("overview", "Обобщение"),
+    ("customers", "Клиенти"),
+    ("suppliers", "Доставчици"),
+    ("products", "Стоки"),
+    ("turnover", "Обороти по дни"),
+    ("chronology", "Хронология"),
+];
+
 #[cfg(feature = "server")]
 pub fn date_bounds(from: &str, to: &str) -> Result<(String, String), ServerFnError> {
     let valid = |d: &str| {
@@ -823,10 +832,26 @@ pub fn Reports() -> Element {
     let mut group_filter = use_signal(|| String::new());
     let mut chrono_desc = use_signal(|| true);
     let mut active_tab = use_signal(|| "overview".to_string());
+    let mut print_all = use_signal(|| false);
 
     let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone();
+
+    let m_user = user_id.clone();
+    let m_company = company_id.clone();
+    let meta = use_server_future(move || {
+        let uid = m_user.clone();
+        let cid = m_company.clone();
+        async move {
+            if cid.is_empty() {
+                return Ok((None::<crate::models::Company>, Vec::<crate::models::Shop>::new()));
+            }
+            let company = crate::pages::profile::fetch_company_profile(uid.clone(), cid.clone()).await.ok();
+            let shops = crate::pages::shops::fetch_shops(uid, cid).await.unwrap_or_default();
+            Ok::<_, ServerFnError>((company, shops))
+        }
+    })?;
 
     let g_user = user_id.clone();
     let g_company = company_id.clone();
@@ -947,7 +972,14 @@ pub fn Reports() -> Element {
         });
     };
 
-    let on_print = move |_| { let _ = document::eval("window.print();"); };
+    let on_print = move |_| {
+        print_all.set(false);
+        let _ = document::eval("requestAnimationFrame(() => requestAnimationFrame(() => window.print()));");
+    };
+    let on_print_all = move |_| {
+        print_all.set(true);
+        let _ = document::eval("requestAnimationFrame(() => requestAnimationFrame(() => window.print()));");
+    };
     let on_ods = move |_| {
         let rep = match &*report.read() {
             Some(Ok(r)) => r.clone(),
@@ -1125,10 +1157,38 @@ pub fn Reports() -> Element {
         };
     }
 
+    let (company_name, shop_name) = match &*meta.read() {
+        Some(Ok((company, shops))) => {
+            let cn = company.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+            let sn = shop_id
+                .as_ref()
+                .and_then(|sid| shops.iter().find(|s| s.id.as_deref() == Some(sid.as_str())).map(|s| s.name.clone()))
+                .unwrap_or_default();
+            (cn, sn)
+        }
+        _ => (String::new(), String::new()),
+    };
+    let active_label = REPORT_TABS
+        .iter()
+        .find(|(k, _)| *k == active_tab())
+        .map(|(_, l)| l.to_string())
+        .unwrap_or_else(|| "Обобщение".to_string());
+    let generated = {
+        #[cfg(feature = "web")]
+        {
+            js_sys::Date::new_0().to_iso_string().as_string().unwrap_or_default().get(..10).unwrap_or("").to_string()
+        }
+        #[cfg(not(feature = "web"))]
+        {
+            String::new()
+        }
+    };
+
     let scope_text = if shop_id.is_some() {
-        "избраният обект".to_string()
+        if shop_name.is_empty() { "избраният обект".to_string() } else { format!("обект „{shop_name}“") }
     } else if !group_filter().is_empty() {
-        "избраната група обекти".to_string()
+        let gname = group_options.iter().find(|(gid, _)| *gid == group_filter()).map(|(_, n)| n.clone()).unwrap_or_default();
+        if gname.is_empty() { "избраната група обекти".to_string() } else { format!("група обекти „{gname}“") }
     } else {
         "всички обекти на фирмата".to_string()
     };
@@ -1138,9 +1198,13 @@ pub fn Reports() -> Element {
             "@media print {{
                 @page {{ size: A4 landscape; margin: 10mm; }}
                 .report-print-header {{ display: block !important; }}
-                .report-tab-panel {{ display: block !important; }}
+                .report-tab-panel {{ display: none !important; }}
+                .report-tab-panel.report-tab-active {{ display: block !important; }}
+                .report-tab-panel.report-grid-2.report-tab-active {{ display: grid !important; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }}
+                .reports-body.print-all .report-tab-panel {{ display: block !important; }}
+                .reports-body.print-all .report-tab-panel + .report-tab-panel {{ break-before: page; }}
+                .reports-body.print-all .report-tab-panel.report-grid-2 {{ display: grid !important; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }}
                 .report-scroll {{ max-height: none !important; overflow: visible !important; }}
-                .report-grid-2 {{ display: block !important; }}
                 .report-summary-grid {{ display: flex !important; flex-wrap: wrap; gap: 8px; }}
                 .report-summary-grid > div {{ width: calc(25% - 8px); box-shadow: none !important; border: 1px solid #d1d8e0 !important; }}
                 .card {{ box-shadow: none !important; border: 1px solid #d1d8e0 !important; break-inside: auto; margin-bottom: 12px !important; }}
@@ -1154,8 +1218,16 @@ pub fn Reports() -> Element {
         }
         h1 { "Отчети" }
         div { class: "report-print-header", style: "display: none; margin-bottom: 10px;",
-            h2 { style: "margin: 0 0 4px; font-size: 16px;", "Справка за периода от {from} до {to}" }
-            p { style: "margin: 0; font-size: 12px; color: #555;", "Обхват: {scope_text}" }
+            div { style: "display: flex; justify-content: space-between; align-items: baseline; gap: 12px;",
+                h2 { style: "margin: 0; font-size: 16px;", "{company_name}" }
+                if !generated.is_empty() {
+                    span { style: "font-size: 11px; color: #555;", "Генерирано: {generated}" }
+                }
+            }
+            h3 { style: "margin: 4px 0 2px; font-size: 14px;",
+                if print_all() { "Пълен отчет — всички справки" } else { "Справка: {active_label}" }
+            }
+            p { style: "margin: 0; font-size: 12px; color: #555;", "Период: {from} — {to} · Обхват: {scope_text}" }
         }
         if let Some(err) = error() {
             div { class: "no-print",
@@ -1178,6 +1250,7 @@ pub fn Reports() -> Element {
                 Button { text: "XLSX".to_string(), variant: Some("secondary".to_string()), onclick: on_xlsx }
                 Button { text: "ODS".to_string(), variant: Some("secondary".to_string()), onclick: on_ods }
                 Button { text: "Печат (PDF)".to_string(), variant: Some("secondary".to_string()), onclick: on_print }
+                Button { text: "Печат на всички справки".to_string(), variant: Some("secondary".to_string()), onclick: on_print_all }
                 select {
                     class: "form-input",
                     style: "max-width: 220px;",
@@ -1188,17 +1261,14 @@ pub fn Reports() -> Element {
                         option { value: "{gid}", selected: group_filter() == gid, "{gname}" }
                     }
                 }
-                span { style: "font-size: 12px; color: #7f8c8d;",
-                    if shop_id.is_some() { "Обхват: избраният обект" }
-                    else if !group_filter().is_empty() { "Обхват: избраната група" }
-                    else { "Обхват: всички обекти на фирмата" }
-                }
+                span { style: "font-size: 12px; color: #7f8c8d;", "Обхват: {scope_text}" }
             }
         }
         }
 
         match &*report.read() {
             Some(Ok(d)) => rsx! {
+                div { class: if print_all() { "reports-body print-all" } else { "reports-body" },
                 div { class: "report-summary-grid", style: "display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px;",
                     SummaryCard { label: "Оборот (продажби)".to_string(), value: format!("{:.2} €", d.sales_total), color: "#2ecc71" }
                     SummaryCard { label: "Продажби".to_string(), value: format!("{}", d.sales_count), color: "#3498db" }
@@ -1211,14 +1281,7 @@ pub fn Reports() -> Element {
                 }
 
                 div { class: "report-tabs no-print", style: "display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;",
-                    for (key, label) in [
-                        ("overview", "Обобщение"),
-                        ("customers", "Клиенти"),
-                        ("suppliers", "Доставчици"),
-                        ("products", "Стоки"),
-                        ("turnover", "Обороти по дни"),
-                        ("chronology", "Хронология"),
-                    ] {
+                    for (key, label) in REPORT_TABS {
                         button {
                             key: "{key}",
                             class: if active_tab() == key { "btn btn-primary" } else { "btn btn-secondary" },
@@ -1230,7 +1293,7 @@ pub fn Reports() -> Element {
                 }
 
                 div {
-                    class: "report-tab-panel report-grid-2",
+                    class: if active_tab() == "overview" { "report-tab-panel report-grid-2 report-tab-active" } else { "report-tab-panel report-grid-2" },
                     style: if active_tab() == "overview" { "display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start;" } else { "display: none;" },
                     Card { title: Some("По метод на плащане".to_string()),
                         ReportTable { rows: d.by_method.clone(), show_qty: false }
@@ -1259,7 +1322,7 @@ pub fn Reports() -> Element {
                 }
 
                 div {
-                    class: "report-tab-panel",
+                    class: if active_tab() == "customers" { "report-tab-panel report-tab-active" } else { "report-tab-panel" },
                     style: if active_tab() == "customers" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Справка по контрагенти — клиенти".to_string()),
                         CounterpartyTable { rows: d.by_customer.clone(), kind: "customer".to_string() }
@@ -1267,7 +1330,7 @@ pub fn Reports() -> Element {
                 }
 
                 div {
-                    class: "report-tab-panel",
+                    class: if active_tab() == "suppliers" { "report-tab-panel report-tab-active" } else { "report-tab-panel" },
                     style: if active_tab() == "suppliers" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Справка по контрагенти — доставчици".to_string()),
                         CounterpartyTable { rows: d.by_supplier.clone(), kind: "supplier".to_string() }
@@ -1275,7 +1338,7 @@ pub fn Reports() -> Element {
                 }
 
                 div {
-                    class: "report-tab-panel",
+                    class: if active_tab() == "products" { "report-tab-panel report-tab-active" } else { "report-tab-panel" },
                     style: if active_tab() == "products" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Стоки — продажби, връщания, доставки, печалба и наличност".to_string()),
                         ProductsTable { rows: d.products.clone() }
@@ -1283,7 +1346,7 @@ pub fn Reports() -> Element {
                 }
 
                 div {
-                    class: "report-tab-panel",
+                    class: if active_tab() == "turnover" { "report-tab-panel report-tab-active" } else { "report-tab-panel" },
                     style: if active_tab() == "turnover" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Обороти по дни".to_string()),
                         DailyTurnoverTable { rows: d.turnover_daily.clone() }
@@ -1291,7 +1354,7 @@ pub fn Reports() -> Element {
                 }
 
                 div {
-                    class: "report-tab-panel",
+                    class: if active_tab() == "chronology" { "report-tab-panel report-tab-active" } else { "report-tab-panel" },
                     style: if active_tab() == "chronology" { "display: block;" } else { "display: none;" },
                     Card { title: Some("Хронология на документите и разходите".to_string()),
                         div { class: "no-print", style: "display:flex;justify-content:flex-end;margin-bottom:8px;",
@@ -1303,6 +1366,7 @@ pub fn Reports() -> Element {
                         }
                         ChronologyTable { rows: d.chronology.clone(), desc: chrono_desc() }
                     }
+                }
                 }
             },
             Some(Err(e)) => rsx! { Alert { message: e.to_string(), alert_type: Some("danger".to_string()) } },

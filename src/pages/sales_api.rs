@@ -559,7 +559,7 @@ pub async fn merge_sales_into_invoice(
         _ => base_note,
     };
 
-    let counter_key = format!("invoice_{}", record_key(&company_id));
+    let counter_key = crate::numbering::counter_key("invoice", &shop_id);
     let cust_part = "customer_id = type::record($customer_id)";
     let mut tx_params = params! {
         "counter_id" => format!("counter:{}", counter_key),

@@ -7,6 +7,9 @@ pub static CURRENT_USER: GlobalSignal<Option<User>> = Signal::global(|| None);
 /// Global signal for the active company (tenant).
 pub static CURRENT_COMPANY_ID: GlobalSignal<Option<String>> = Signal::global(|| None);
 
+/// Лого на активната фирма за горната лента (обновява се от профила).
+pub static CURRENT_COMPANY_LOGO: GlobalSignal<Option<String>> = Signal::global(|| None);
+
 /// Global signal for the active shop within the company.
 pub static CURRENT_SHOP_ID: GlobalSignal<Option<String>> = Signal::global(|| None);
 

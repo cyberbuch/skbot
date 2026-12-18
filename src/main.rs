@@ -7,6 +7,7 @@ mod ecb;
 mod components;
 mod contracts;
 mod models;
+mod numbering;
 mod ods;
 mod pages;
 mod pricing;
@@ -59,6 +60,7 @@ use pages::pos::Pos;
 use pages::payments::Payments;
 use pages::price_lists::PriceLists;
 use pages::price_rules::PriceRules;
+use pages::profile::{ProfileModal, TopbarBrand};
 use pages::products::Products;
 use pages::purchases::Purchases;
 use pages::receipt::Receipt;
@@ -67,6 +69,7 @@ use pages::reports::Reports;
 use pages::roles::Roles;
 use pages::sales::Sales;
 use pages::settings::Settings;
+use pages::company_settings::CompanySettings;
 use pages::shifts::Shifts;
 use pages::shops::Shops;
 use pages::stock::Stock;
@@ -153,6 +156,8 @@ enum Route {
     Roles {},
     #[route("/settings")]
     Settings {},
+    #[route("/company-settings")]
+    CompanySettings {},
     #[route("/audit")]
     Audit {},
     #[route("/bank-accounts")]
@@ -379,11 +384,16 @@ fn ShopSelector() -> Element {
 #[component]
 fn AppLayout() -> Element {
     let nav = use_navigator();
+    let mut show_profile = use_signal(|| false);
     let user = CURRENT_USER.read();
     let user_name = user
         .as_ref()
         .map(|u| u.name.clone())
         .unwrap_or_else(|| "Гост".to_string());
+    let user_avatar = user
+        .as_ref()
+        .and_then(|u| u.avatar.clone())
+        .filter(|s| !s.trim().is_empty());
     let initial = user_name.chars().next().unwrap_or('?').to_string();
 
     if user.is_none() {
@@ -409,10 +419,7 @@ fn AppLayout() -> Element {
             style: "min-height: 100vh;",
             header {
                 class: "topbar",
-                div { class: "topbar-brand",
-                    span { class: "topbar-logo", "skbot" }
-                    span { class: "topbar-sub", "склад бот" }
-                }
+                TopbarBrand {}
                 div { class: "topbar-controls",
                     div { class: "topbar-field",
                         span { class: "topbar-label", "Фирма" }
@@ -429,8 +436,17 @@ fn AppLayout() -> Element {
                         }
                     }
                     div { class: "topbar-spacer" }
-                    div { class: "topbar-user",
-                        div { class: "topbar-avatar", "{initial}" }
+                    button {
+                        class: "topbar-user topbar-user-btn",
+                        title: "Профил на потребителя",
+                        onclick: move |_| show_profile.set(true),
+                        if let Some(src) = user_avatar.clone() {
+                            div { class: "topbar-avatar",
+                                img { class: "topbar-avatar-img", src: "{src}", alt: "Профил" }
+                            }
+                        } else {
+                            div { class: "topbar-avatar", "{initial}" }
+                        }
                         span { class: "topbar-username", "{user_name}" }
                     }
                     button {
@@ -526,7 +542,8 @@ fn AppLayout() -> Element {
                     NavLink { to: "/shops", label: "Обекти и каси" }
                     NavLink { to: "/users", label: "Потребители" }
                     NavLink { to: "/roles", label: "Роли и права" }
-                    NavLink { to: "/settings", label: "Настройки" }
+                    NavLink { to: "/company-settings", label: "Настройки на фирмата" }
+                    NavLink { to: "/settings", label: "Глобални настройки" }
                     NavLink { to: "/audit", label: "Одит журнал" }
                     NavLink { to: "/bank-accounts", label: "Банкови сметки" }
                     NavLink { to: "/currencies", label: "Валутни курсове" }
@@ -546,6 +563,9 @@ fn AppLayout() -> Element {
                         Outlet::<Route> {}
                     }
                 }
+            }
+            if show_profile() {
+                ProfileModal { on_close: move |_| show_profile.set(false) }
             }
         }
     }

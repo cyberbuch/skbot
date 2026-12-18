@@ -116,15 +116,11 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
     let register_id = open_shift.get("register_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
 
     let shop_key = record_key(&original.shop_id);
-    // Invoiced sales are reversed with a credit note from the shared
-    // company-wide 10-digit sequence; receipts use the shop sequence.
+    // Връщането ползва същата група номерация като оригинала: фактура ->
+    // кредитно известие (обща последователност), сметка -> касов бон.
     let orig_is_invoice = original.doc_type == "invoice";
-    let counter_key = if orig_is_invoice {
-        format!("invoice_{}", record_key(&company_id))
-    } else {
-        shop_key.to_string()
-    };
     let doc_type_val = if orig_is_invoice { "credit_note" } else { "receipt" };
+    let counter_key = crate::numbering::counter_key(crate::numbering::doc_group(doc_type_val), &original.shop_id);
     let note = if orig_is_invoice {
         format!(
             "Кредитно известие по фактура №{}",

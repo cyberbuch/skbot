@@ -185,6 +185,9 @@ fn InvoiceCopy(data: ReceiptData, original: Option<Sale>, copy_label: String, br
             div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-bottom: 24px;",
                 div {
                     div { style: "font-weight: 700; text-transform: uppercase; font-size: 11px; margin-bottom: 6px; border-bottom: 1px solid #999; padding-bottom: 3px;", "Доставчик" }
+                    if let Some(logo) = d.company.logo.as_deref().filter(|l| !l.trim().is_empty()) {
+                        img { src: "{logo}", style: "max-height: 54px; max-width: 170px; object-fit: contain; margin-bottom: 6px; display: block;", alt: "Лого" }
+                    }
                     div { style: "font-weight: 700;", "{d.company.name}" }
                     div { "ЕИК: {d.company.eik}" }
                     if let Some(vat) = &d.company.vat_number {

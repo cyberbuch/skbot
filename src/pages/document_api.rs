@@ -362,13 +362,7 @@ pub(crate) async fn create_document_core(
         }
     }
 
-    let counter_key = if is_planning {
-        format!("{}_{}", doc_type, record_key(&company_id))
-    } else if doc_type != "receipt" {
-        format!("invoice_{}", record_key(&company_id))
-    } else {
-        shop_key.to_string()
-    };
+    let counter_key = crate::numbering::counter_key(crate::numbering::doc_group(&doc_type), &shop_id);
 
     let issue_date_opt = issue_date.clone().filter(|d| !d.trim().is_empty());
     let created_at = match &issue_date_opt {

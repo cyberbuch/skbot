@@ -633,7 +633,7 @@ pub fn Documents() -> Element {
                                             let mut on_delete_row = on_delete_doc.clone();
                                             rsx! {
                                                 tr { key: "{sid}",
-                                                    td { strong { "{doc_label(s.doc_type.as_str())} №{s.number}" } }
+                                                    td { strong { "{doc_label(s.doc_type.as_str())} №{crate::numbering::format_number(s.number)}" } }
                                                     td { "{s.issue_date.clone().or(s.created_at.clone()).unwrap_or_default().get(0..10).unwrap_or_default()}" }
                                                     td { "{s.customer_name.clone().unwrap_or_default()}" }
                                                     td { "{sym}" }

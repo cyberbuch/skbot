@@ -148,6 +148,8 @@ pub struct User {
     pub id: Option<String>,
     pub email: String,
     pub name: String,
+    /// Профилна снимка (data URL).
+    pub avatar: Option<String>,
     pub is_active: bool,
     pub is_super_admin: bool,
     #[serde(skip_serializing)]
@@ -175,6 +177,8 @@ pub struct Company {
     pub manager_name: Option<String>,
     /// МОЛ (материално отговорно лице) — за фактурите.
     pub mol: Option<String>,
+    /// Лого на фирмата (data URL).
+    pub logo: Option<String>,
     pub is_active: bool,
 }
 

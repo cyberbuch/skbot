@@ -545,12 +545,8 @@ pub async fn complete_sale(
     }
 
     let shop_key = record_key(&shop_id);
-    let counter_key = if is_invoice {
-        format!("invoice_{}", record_key(&company_id))
-    } else {
-        shop_key.to_string()
-    };
     let doc_type_val = if is_invoice { "invoice" } else { "receipt" };
+    let counter_key = crate::numbering::counter_key(crate::numbering::doc_group(doc_type_val), &shop_id);
     let mut tx_params = customer_params;
     tx_params.extend(params! {
         "counter_id" => format!("counter:{}", counter_key),
