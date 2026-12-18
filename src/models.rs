@@ -458,6 +458,8 @@ pub struct StockRow {
     pub barcode: Option<String>,
     pub unit_name: Option<String>,
     pub min_qty: f64,
+    /// Доставна цена на продукта (за оценка на складовата стойност).
+    pub purchase_price: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

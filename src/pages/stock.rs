@@ -15,11 +15,48 @@ async fn fetch_stock(user_id: String, company_id: String, shop_id: String) -> Re
 
     require_member(&user_id, &company_id).await?;
     fetch_all(
-        "SELECT id AS product_id, name AS product_name, barcode, (min_qty ?? 0) AS min_qty, unit_id.short_name AS unit_name, ((SELECT VALUE qty FROM stock WHERE shop_id = type::record($shop_id) AND product_id = $parent.id LIMIT 1)[0] ?? 0) AS qty FROM product WHERE company_id = type::record($company_id) AND track_stock = true AND is_service = false AND is_active = true ORDER BY name ASC",
+        "SELECT id AS product_id, name AS product_name, barcode, (min_qty ?? 0) AS min_qty, (purchase_price ?? 0) AS purchase_price, unit_id.short_name AS unit_name, ((SELECT VALUE qty FROM stock WHERE shop_id = type::record($shop_id) AND product_id = $parent.id LIMIT 1)[0] ?? 0) AS qty FROM product WHERE company_id = type::record($company_id) AND track_stock = true AND is_service = false AND is_active = true ORDER BY name ASC",
         params!(shop_id, company_id),
     )
     .await
     .map_err(ServerFnError::new)
+}
+
+/// CSV export of the current stock list for a shop (warehouse inventory report).
+#[server]
+async fn export_stock_csv(
+    user_id: String,
+    company_id: String,
+    shop_id: String,
+) -> Result<String, ServerFnError> {
+    let __sess_token = user_id.clone();
+    let user_id = crate::server::session::require_session(&__sess_token).await?;
+    use crate::db::fetch_all;
+    use crate::server::guard::require_member;
+
+    require_member(&user_id, &company_id).await?;
+    let rows: Vec<StockRow> = fetch_all(
+        "SELECT id AS product_id, name AS product_name, barcode, (min_qty ?? 0) AS min_qty, (purchase_price ?? 0) AS purchase_price, unit_id.short_name AS unit_name, ((SELECT VALUE qty FROM stock WHERE shop_id = type::record($shop_id) AND product_id = $parent.id LIMIT 1)[0] ?? 0) AS qty FROM product WHERE company_id = type::record($company_id) AND track_stock = true AND is_service = false AND is_active = true ORDER BY name ASC",
+        params!(shop_id, company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?;
+
+    let esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    let mut csv = String::from("\u{FEFF}product,barcode,qty,unit,min_qty,purchase_price,stock_value\n");
+    for s in &rows {
+        csv.push_str(&format!(
+            "{},{},{:.3},{},{:.3},{:.2},{:.2}\n",
+            esc(s.product_name.as_deref().unwrap_or("")),
+            esc(s.barcode.as_deref().unwrap_or("")),
+            s.qty,
+            esc(s.unit_name.as_deref().unwrap_or("")),
+            s.min_qty,
+            s.purchase_price,
+            s.qty * s.purchase_price
+        ));
+    }
+    Ok(csv)
 }
 
 #[server]
@@ -152,6 +189,7 @@ pub fn Stock() -> Element {
     let mut new_qty = use_signal(|| String::new());
     let mut note = use_signal(|| String::new());
     let mut search = use_signal(|| String::new());
+    let mut low_only = use_signal(|| false);
     let mut show_moves = use_signal(|| false);
     let mut show_batches = use_signal(|| false);
     let mut show_take = use_signal(|| false);
@@ -167,6 +205,10 @@ pub fn Stock() -> Element {
     let user_id = crate::auth::sess_token();
     let company_id = CURRENT_COMPANY_ID.read().clone().unwrap_or_default();
     let shop_id = CURRENT_SHOP_ID.read().clone().unwrap_or_default();
+
+    let exp_user = user_id.clone();
+    let exp_company = company_id.clone();
+    let exp_shop = shop_id.clone();
 
     let h_user = user_id.clone();
     let h_company = company_id.clone();
@@ -416,6 +458,49 @@ pub fn Stock() -> Element {
                 }
                 div { style: "margin-left: auto; display: flex; gap: 8px;",
                     Button {
+                        text: if low_only() { "Всички продукти".to_string() } else { "Само ниски наличности".to_string() },
+                        variant: Some(if low_only() { "primary".to_string() } else { "secondary".to_string() }),
+                        onclick: move |_| low_only.set(!low_only())
+                    }
+                    Button {
+                        text: "Експорт CSV".to_string(),
+                        variant: Some("secondary".to_string()),
+                        onclick: move |_| {
+                            let uid = exp_user.clone();
+                            let cid = exp_company.clone();
+                            let sid = exp_shop.clone();
+                            spawn(async move {
+                                match export_stock_csv(uid, cid, sid).await {
+                                    Ok(csv) => {
+                                        #[cfg(feature = "web")]
+                                        {
+                                            use wasm_bindgen::JsCast;
+                                            if let Some(window) = web_sys::window() {
+                                                if let Some(document) = window.document() {
+                                                    let parts = js_sys::Array::new();
+                                                    parts.push(&wasm_bindgen::JsValue::from_str(&csv));
+                                                    if let Ok(blob) = web_sys::Blob::new_with_str_sequence(&parts) {
+                                                        if let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) {
+                                                            if let Ok(a) = document.create_element("a") {
+                                                                if let Ok(a) = a.dyn_into::<web_sys::HtmlAnchorElement>() {
+                                                                    a.set_href(&url);
+                                                                    a.set_download("stock-export.csv");
+                                                                    a.click();
+                                                                }
+                                                            }
+                                                            let _ = web_sys::Url::revoke_object_url(&url);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Err(e) => error.set(Some(e.to_string())),
+                                }
+                            });
+                        }
+                    }
+                    Button {
                         text: "Ревизия".to_string(),
                         variant: Some("primary".to_string()),
                         onclick: move |_| {
@@ -445,14 +530,19 @@ pub fn Stock() -> Element {
             match &*stock.read() {
                 Some(Ok(list)) => {
                     let q = search().to_lowercase();
+                    let low_only = low_only();
                     let filtered: Vec<&StockRow> = list.iter().filter(|s| {
-                        q.is_empty()
+                        let matches_q = q.is_empty()
                             || s.product_name.as_deref().unwrap_or("").to_lowercase().contains(&q)
-                            || s.barcode.as_deref().unwrap_or("").contains(&q)
+                            || s.barcode.as_deref().unwrap_or("").contains(&q);
+                        let low = s.min_qty > 0.0 && s.qty <= s.min_qty;
+                        matches_q && (!low_only || low)
                     }).collect();
+                    let total_value: f64 = filtered.iter().map(|s| s.qty * s.purchase_price).sum();
+                    let total_qty: f64 = filtered.iter().map(|s| s.qty).sum();
                     rsx! {
                         table { class: "table",
-                            thead { tr { th { "Продукт" } th { "Баркод" } th { "Наличност" } th { "Мярка" } th { "Действия" } } }
+                            thead { tr { th { "Продукт" } th { "Баркод" } th { "Наличност" } th { "Мярка" } th { "Дост. цена" } th { "Стойност" } th { "Действия" } } }
                             tbody {
                                 for s in filtered.iter() {
                                     {
@@ -481,6 +571,8 @@ pub fn Stock() -> Element {
                                                     }
                                                 }
                                                 td { "{s.unit_name.clone().unwrap_or_default()}" }
+                                                td { style: "text-align: right;", "{s.purchase_price:.2}" }
+                                                td { style: "text-align: right; font-weight: 600;", "{qty * s.purchase_price:.2}" }
                                                 td {
                                                     div { style: "display: flex; gap: 6px;",
                                                         Button {
@@ -532,7 +624,16 @@ pub fn Stock() -> Element {
                                     }
                                 }
                             }
-                        }
+                        tfoot {
+                                tr {
+                                    td { colspan: "2", style: "text-align: right; font-weight: 700;", "ОБЩО (филтриран списък):" }
+                                    td { style: "text-align: right; font-weight: 700;", "{total_qty:.3}" }
+                                    td { colspan: "2" }
+                                    td { style: "text-align: right; font-weight: 700;", "{total_value:.2} EUR" }
+                                    td { }
+                                }
+                            }
+}
                     }
                 },
                 Some(Err(e)) => rsx! { Alert { message: e.to_string(), alert_type: Some("danger".to_string()) } },
