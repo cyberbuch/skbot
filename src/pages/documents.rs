@@ -77,6 +77,8 @@ pub fn Documents() -> Element {
     let mut bank_account_id = use_signal(|| String::new());
     let mut note = use_signal(|| String::new());
     let mut search = use_signal(|| String::new());
+    let mut row_search = use_signal(|| None::<usize>);
+    let mut row_q = use_signal(|| String::new());
     let mut lines = use_signal(|| Vec::<DocLineInput>::new());
     let mut saving = use_signal(|| false);
     let mut cust_query = use_signal(|| String::new());
@@ -285,6 +287,17 @@ pub fn Documents() -> Element {
         .cloned()
         .collect();
 
+    // Колоните „Сериен №“ и „Основание за ДДС“ се показват само когато някой
+    // ред ги изисква — така редовете остават чисти при масови операции.
+    let any_serial = lines().iter().any(|l| {
+        product_list
+            .iter()
+            .find(|p| p.id.as_deref() == Some(l.product_id.as_str()))
+            .map(|p| p.track_serial)
+            .unwrap_or(false)
+    });
+    let any_zero_vat = lines().iter().any(|l| l.vat_rate == 0.0);
+
     // Тотали в валутата на документа (режимът на отстъпка е per ред).
     let line_sum = |l: &DocLineInput| crate::pricing::line_total(
         crate::models::round2(l.qty * l.unit_price),
@@ -329,6 +342,24 @@ pub fn Documents() -> Element {
     };
     let mut push_enter = push_product.clone();
     let push_click = push_product.clone();
+
+    // Избор на продукт от търсачката на конкретен ред (заменя продукта на реда).
+    let mut pick_row_product = move |idx: usize, p: Product| {
+        let mut list = lines();
+        if let Some(x) = list.get_mut(idx) {
+            x.product_id = p.id.clone().unwrap_or_default();
+            x.name = p.name.clone();
+            x.unit_name = p.unit_name.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "бр".to_string());
+            x.unit_price = crate::models::round2(p.price * rate_now);
+            x.vat_rate = p.vat_rate;
+            x.unit_coeff = 1.0;
+            x.serial = None;
+            x.vat_exemption_code = None;
+        }
+        lines.set(list);
+        row_search.set(None);
+        row_q.set(String::new());
+    };
 
     // ТО на клиента към всички редове (бутон в формата).
     let mut on_apply_discount = move |_| {
@@ -916,7 +947,11 @@ pub fn Documents() -> Element {
                 } else {
                     table { class: "table",
                         thead { tr {
-                            th { "Продукт" } th { "Колич." } th { "Сериен №" } th { "Цена" } th { "Отстъпка %" } th { "ДДС" } th { "Основание за неначисляване на ДДС" } th { "Сума" } th { "" }
+                            th { "Продукт" } th { "Колич." }
+                            if any_serial { th { "Сериен №" } }
+                            th { "Цена" } th { "Отстъпка %" } th { "ДДС" }
+                            if any_zero_vat { th { "Основание за неначисляване на ДДС" } }
+                            th { "Сума" } th { "" }
                         } }
                         tbody {
                             for (idx, l) in lines().iter().enumerate() {
@@ -926,18 +961,80 @@ pub fn Documents() -> Element {
                                         .find(|p| p.id.as_deref() == Some(l.product_id.as_str()))
                                         .map(|p| p.track_serial)
                                         .unwrap_or(false);
+                                    let row_open = row_search() == Some(idx);
+                                    let rq = row_q().trim().to_lowercase();
+                                    let row_matches: Vec<Product> = if row_open {
+                                        product_list.iter()
+                                            .filter(|p| {
+                                                rq.is_empty()
+                                                    || p.name.to_lowercase().contains(&rq)
+                                                    || p.barcode.as_deref().unwrap_or("").to_lowercase().contains(&rq)
+                                                    || p.sku.as_deref().unwrap_or("").to_lowercase().contains(&rq)
+                                            })
+                                            .take(8)
+                                            .cloned()
+                                            .collect()
+                                    } else {
+                                        Vec::new()
+                                    };
+                                    let row_first = row_matches.first().cloned();
+                                    let display_name = if row_open { row_q() } else { l.name.clone() };
+                                    let focus_name = l.name.clone();
+                                    let mut pick_row = pick_row_product.clone();
+                                    let mut pick_row_enter = pick_row_product.clone();
                                     rsx! {
                                         tr { key: "{idx}",
                                             td {
-                                                input {
-                                                    class: "form-input",
-                                                    style: "min-width: 140px;",
-                                                    value: "{l.name}",
-                                                    oninput: move |e| {
-                                                        let mut list = lines();
-                                                        if let Some(x) = list.get_mut(idx) { x.name = e.value(); }
-                                                        lines.set(list);
-                                                    },
+                                                div { class: "search-box", style: "min-width: 200px;",
+                                                    input {
+                                                        class: "form-input",
+                                                        style: "min-width: 140px;",
+                                                        placeholder: "Търси продукт...",
+                                                        value: "{display_name}",
+                                                        onfocus: move |_| { row_search.set(Some(idx)); row_q.set(focus_name.clone()); },
+                                                        oninput: move |e| {
+                                                            let v = e.value();
+                                                            row_q.set(v.clone());
+                                                            row_search.set(Some(idx));
+                                                            let mut list = lines();
+                                                            if let Some(x) = list.get_mut(idx) { x.name = v; }
+                                                            lines.set(list);
+                                                        },
+                                                        onblur: move |_| { row_search.set(None); },
+                                                        onkeydown: move |e| {
+                                                            if e.key() == Key::Escape {
+                                                                row_search.set(None);
+                                                            } else if e.key() == Key::Enter {
+                                                                if let Some(p) = row_first.clone() { pick_row_enter(idx, p); }
+                                                            }
+                                                        },
+                                                    }
+                                                    if row_open {
+                                                        div { class: "search-dropdown", style: "position: absolute; z-index: 60; left: 0; width: 280px; max-height: 200px;",
+                                                            if row_matches.is_empty() {
+                                                                div { class: "search-empty", "Няма съвпадения" }
+                                                            }
+                                                            for p in row_matches.iter() {
+                                                                {
+                                                                    let pid = p.id.clone().unwrap_or_default();
+                                                                    let p_pick = p.clone();
+                                                                    let mut pc = pick_row.clone();
+                                                                    let price_cur = crate::models::round2(p.price * rate_now);
+                                                                    let unit_label = p.unit_name.clone().unwrap_or_else(|| "бр".to_string());
+                                                                    rsx! {
+                                                                        button {
+                                                                            key: "{pid}",
+                                                                            r#type: "button",
+                                                                            class: "search-option",
+                                                                            onmousedown: move |_| { pc(idx, p_pick.clone()); },
+                                                                            div { style: "font-weight: 600;", "{p.name}" }
+                                                                            div { style: "font-size: 11px; opacity: 0.75;", "{price_cur:.2} {currency} · {unit_label}" }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                             td {
@@ -960,24 +1057,26 @@ pub fn Documents() -> Element {
                                                     }
                                                 }
                                             }
-                                            td {
-                                                if track_serial {
-                                                    input {
-                                                        class: "form-input",
-                                                        style: "width: 170px;",
-                                                        placeholder: "S/N (сканирай/въведи)",
-                                                        value: "{l.serial.clone().unwrap_or_default()}",
-                                                        oninput: move |e| {
-                                                            let v = e.value();
-                                                            let mut list = lines();
-                                                            if let Some(x) = list.get_mut(idx) {
-                                                                x.serial = if v.trim().is_empty() { None } else { Some(v) };
-                                                            }
-                                                            lines.set(list);
-                                                        },
+                                            if any_serial {
+                                                td {
+                                                    if track_serial {
+                                                        input {
+                                                            class: "form-input",
+                                                            style: "width: 170px;",
+                                                            placeholder: "S/N (сканирай/въведи)",
+                                                            value: "{l.serial.clone().unwrap_or_default()}",
+                                                            oninput: move |e| {
+                                                                let v = e.value();
+                                                                let mut list = lines();
+                                                                if let Some(x) = list.get_mut(idx) {
+                                                                    x.serial = if v.trim().is_empty() { None } else { Some(v) };
+                                                                }
+                                                                lines.set(list);
+                                                            },
+                                                        }
+                                                    } else {
+                                                        span { style: "color: #b0bec5;", "—" }
                                                     }
-                                                } else {
-                                                    span { style: "color: #b0bec5;", "—" }
                                                 }
                                             }
                                             td {
@@ -1031,31 +1130,33 @@ pub fn Documents() -> Element {
                                                     }
                                                 }
                                             }
-                                            td {
-                                                if l.vat_rate == 0.0 {
-                                                    select {
-                                                        class: "form-input",
-                                                        style: "min-width: 240px;",
-                                                        value: "{l.vat_exemption_code.clone().unwrap_or_default()}",
-                                                        onchange: move |e| {
-                                                            let v = e.value();
-                                                            let mut list = lines();
-                                                            if let Some(x) = list.get_mut(idx) {
-                                                                x.vat_exemption_code = if v.is_empty() { None } else { Some(v) };
-                                                            }
-                                                            lines.set(list);
-                                                        },
-                                                        option { value: "", selected: l.vat_exemption_code.is_none(), "Изберете основание..." }
-                                                        for reason in VAT_EXEMPTION_REASONS.iter() {
-                                                            option {
-                                                                value: "{reason.code}",
-                                                                selected: l.vat_exemption_code.as_deref() == Some(reason.code),
-                                                                "{reason.code} — {reason.name_bg} ({reason.legal_basis_bg})"
+                                            if any_zero_vat {
+                                                td {
+                                                    if l.vat_rate == 0.0 {
+                                                        select {
+                                                            class: "form-input",
+                                                            style: "min-width: 240px;",
+                                                            value: "{l.vat_exemption_code.clone().unwrap_or_default()}",
+                                                            onchange: move |e| {
+                                                                let v = e.value();
+                                                                let mut list = lines();
+                                                                if let Some(x) = list.get_mut(idx) {
+                                                                    x.vat_exemption_code = if v.is_empty() { None } else { Some(v) };
+                                                                }
+                                                                lines.set(list);
+                                                            },
+                                                            option { value: "", selected: l.vat_exemption_code.is_none(), "Изберете основание..." }
+                                                            for reason in VAT_EXEMPTION_REASONS.iter() {
+                                                                option {
+                                                                    value: "{reason.code}",
+                                                                    selected: l.vat_exemption_code.as_deref() == Some(reason.code),
+                                                                    "{reason.code} — {reason.name_bg} ({reason.legal_basis_bg})"
+                                                                }
                                                             }
                                                         }
+                                                    } else {
+                                                        span { style: "color: #b0bec5;", "—" }
                                                     }
-                                                } else {
-                                                    span { style: "color: #b0bec5;", "—" }
                                                 }
                                             }
                                             td { "{lsum:.2}" }
