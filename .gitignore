@@ -5,5 +5,6 @@
 skbot_data.db
 .env
 *.log
+# Local reference materials, sample invoices and secrets — never committed or pushed.
 secret/
 /backups
