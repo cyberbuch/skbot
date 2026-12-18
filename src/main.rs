@@ -226,52 +226,43 @@ fn CompanySelector() -> Element {
     });
 
     rsx! {
-        div {
-            style: "padding: 15px 20px; border-bottom: 1px solid rgba(255,255,255,0.06); margin-bottom: 10px; background: rgba(0,0,0,0.06); border-radius: 0 0 8px 8px;",
-            label { style: "font-size: 10px; color: #7f8c8d; text-transform: uppercase; display: block; margin-bottom: 8px; letter-spacing: 1px; font-weight: bold;", "Активна фирма" }
-
-            match &*companies.read() {
-                Some(Ok(list)) => rsx! {
-                    if list.is_empty() {
-                        div {
-                            span { style: "color: #e74c3c; font-size: 13px; font-style: italic;", "Няма налични фирми" }
-                            button {
-                                class: "btn btn-primary",
-                                style: "padding: 6px 12px; font-size: 12px; width: fit-content; margin-top: 8px;",
-                                onclick: move |_| { nav.push("/companies"); },
-                                "Създай фирма"
+        match &*companies.read() {
+            Some(Ok(list)) => rsx! {
+                if list.is_empty() {
+                    button {
+                        class: "topbar-btn",
+                        onclick: move |_| { nav.push("/companies"); },
+                        "Няма фирми — създай"
+                    }
+                } else {
+                    select {
+                        class: "topbar-select",
+                        onchange: move |e| {
+                            let val = e.value();
+                            if val.is_empty() {
+                                *CURRENT_COMPANY_ID.write() = None;
+                            } else {
+                                *CURRENT_COMPANY_ID.write() = Some(val);
                             }
-                        }
-                    } else {
-                        select {
-                            style: "width: 100%; padding: 7px 10px; background: rgba(255,255,255,0.08); color: #ecf0f1; border: 1px solid rgba(255,255,255,0.12); border-radius: 5px; font-size: 13px;",
-                            onchange: move |e| {
-                                let val = e.value();
-                                if val.is_empty() {
-                                    *CURRENT_COMPANY_ID.write() = None;
-                                } else {
-                                    *CURRENT_COMPANY_ID.write() = Some(val);
-                                }
-                                *CURRENT_SHOP_ID.write() = None;
-                            },
-                            option { value: "", selected: current_id.is_none(), "Изберете фирма..." }
-                            for (cid, cname) in list.iter() {
-                                option {
-                                    value: "{cid}",
-                                    selected: current_id.as_deref() == Some(cid.as_str()),
-                                    "{cname}"
-                                }
+                            *CURRENT_SHOP_ID.write() = None;
+                        },
+                        option { value: "", selected: current_id.is_none(), "Изберете фирма..." }
+                        for (cid, cname) in list.iter() {
+                            option {
+                                value: "{cid}",
+                                selected: current_id.as_deref() == Some(cid.as_str()),
+                                "{cname}"
                             }
                         }
                     }
-                },
-                Some(Err(e)) => rsx! {
-                    div { style: "color: #e74c3c; font-size: 11px;", "Грешка: {e}" }
-                },
-                None => rsx! {
-                    div { style: "color: #7f8c8d; font-size: 11px;", "Зареждане..." }
-                },
-            }
+                }
+            },
+            Some(Err(e)) => rsx! {
+                span { class: "topbar-error", "Грешка: {e}" }
+            },
+            None => rsx! {
+                span { class: "topbar-loading", "Зареждане..." }
+            },
         }
     }
 }
@@ -332,59 +323,55 @@ fn ShopSelector() -> Element {
     }
 
     rsx! {
-        div {
-            style: "padding: 0 20px 15px; border-bottom: 1px solid rgba(255,255,255,0.06); margin-bottom: 10px;",
-            label { style: "font-size: 10px; color: #7f8c8d; text-transform: uppercase; display: block; margin-bottom: 8px; letter-spacing: 1px; font-weight: bold;", "Обект" }
-            match &*shops.read() {
-                Some(Ok(list)) => rsx! {
-                    if list.is_empty() {
-                        span { style: "color: #e74c3c; font-size: 12px; font-style: italic;", "Няма обекти — добавете в „Обекти и каси“" }
-                    } else {
-                        {
-                            let mut group_names: Vec<String> = list.iter().filter_map(|(_, _, g)| g.clone()).collect();
-                            group_names.sort();
-                            group_names.dedup();
-                            let ungrouped: Vec<&(String, String, Option<String>)> = list.iter().filter(|(_, _, g)| g.is_none()).collect();
-                            rsx! {
-                                select {
-                                    style: "width: 100%; padding: 7px 10px; background: rgba(255,255,255,0.08); color: #ecf0f1; border: 1px solid rgba(255,255,255,0.12); border-radius: 5px; font-size: 13px;",
-                                    onchange: move |e| {
-                                        let val = e.value();
-                                        if val.is_empty() {
-                                            *CURRENT_SHOP_ID.write() = None;
-                                        } else {
-                                            *CURRENT_SHOP_ID.write() = Some(val);
-                                        }
-                                    },
-                                    option { value: "", selected: current_id.is_none(), "Изберете обект..." }
-                                    for gname in group_names.iter() {
-                                        optgroup { label: "{gname}",
-                                            for (sid, sname, g) in list.iter() {
-                                                if g.as_deref() == Some(gname.as_str()) {
-                                                    option {
-                                                        value: "{sid}",
-                                                        selected: current_id.as_deref() == Some(sid.as_str()),
-                                                        "{sname}"
-                                                    }
+        match &*shops.read() {
+            Some(Ok(list)) => rsx! {
+                if list.is_empty() {
+                    span { class: "topbar-error", "Няма обекти" }
+                } else {
+                    {
+                        let mut group_names: Vec<String> = list.iter().filter_map(|(_, _, g)| g.clone()).collect();
+                        group_names.sort();
+                        group_names.dedup();
+                        let ungrouped: Vec<&(String, String, Option<String>)> = list.iter().filter(|(_, _, g)| g.is_none()).collect();
+                        rsx! {
+                            select {
+                                class: "topbar-select",
+                                onchange: move |e| {
+                                    let val = e.value();
+                                    if val.is_empty() {
+                                        *CURRENT_SHOP_ID.write() = None;
+                                    } else {
+                                        *CURRENT_SHOP_ID.write() = Some(val);
+                                    }
+                                },
+                                option { value: "", selected: current_id.is_none(), "Изберете обект..." }
+                                for gname in group_names.iter() {
+                                    optgroup { label: "{gname}",
+                                        for (sid, sname, g) in list.iter() {
+                                            if g.as_deref() == Some(gname.as_str()) {
+                                                option {
+                                                    value: "{sid}",
+                                                    selected: current_id.as_deref() == Some(sid.as_str()),
+                                                    "{sname}"
                                                 }
                                             }
                                         }
                                     }
-                                    for (sid, sname, _) in ungrouped.iter() {
-                                        option {
-                                            value: "{sid}",
-                                            selected: current_id.as_deref() == Some(sid.as_str()),
-                                            "{sname}"
-                                        }
+                                }
+                                for (sid, sname, _) in ungrouped.iter() {
+                                    option {
+                                        value: "{sid}",
+                                        selected: current_id.as_deref() == Some(sid.as_str()),
+                                        "{sname}"
                                     }
                                 }
                             }
                         }
                     }
-                },
-                Some(Err(e)) => rsx! { div { style: "color: #e74c3c; font-size: 11px;", "Грешка: {e}" } },
-                None => rsx! { div { style: "color: #7f8c8d; font-size: 11px;", "Зареждане..." } },
-            }
+                }
+            },
+            Some(Err(e)) => rsx! { span { class: "topbar-error", "Грешка: {e}" } },
+            None => rsx! { span { class: "topbar-loading", "Зареждане..." } },
         }
     }
 }
@@ -397,6 +384,7 @@ fn AppLayout() -> Element {
         .as_ref()
         .map(|u| u.name.clone())
         .unwrap_or_else(|| "Гост".to_string());
+    let initial = user_name.chars().next().unwrap_or('?').to_string();
 
     if user.is_none() {
         // NB: must render identically during SSR and client hydration (no localStorage reads here),
@@ -404,7 +392,7 @@ fn AppLayout() -> Element {
         // for the real layout as soon as the token is validated.
         return rsx! {
             div { style: "display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; gap: 16px;",
-                p { style: "color: #7f8c8d;", "Нужен е вход в системата." }
+                p { style: "color: var(--muted);", "Нужен е вход в системата." }
                 button {
                     class: "btn btn-primary",
                     onclick: move |_| { nav.push("/login"); },
@@ -414,123 +402,50 @@ fn AppLayout() -> Element {
         };
     }
 
+    let dark = APP_THEME.read().as_str() == "dark";
+
     rsx! {
         div {
-            style: "display: flex; min-height: 100vh;",
-            nav {
-                class: "sidebar",
-                div {
-                    class: "sidebar-header",
-                    h2 { style: "margin: 0; font-size: 20px; color: #ecf0f1;", "skbot" }
-                    p { style: "margin: 5px 0 0; font-size: 12px; color: #95a5a6;", "Търговска система" }
+            style: "min-height: 100vh;",
+            header {
+                class: "topbar",
+                div { class: "topbar-brand",
+                    span { class: "topbar-logo", "skbot" }
+                    span { class: "topbar-sub", "склад бот" }
                 }
-
-                div { style: "padding: 10px 20px; margin-bottom: 10px; display: flex; align-items: center; gap: 10px;",
-                    div { style: "width: 34px; height: 34px; background: linear-gradient(135deg, var(--accent) 0%, var(--accent-hover) 100%); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; color: var(--on-accent); font-size: 14px;",
-                        "{user_name.chars().next().unwrap_or('?')}"
+                div { class: "topbar-controls",
+                    div { class: "topbar-field",
+                        span { class: "topbar-label", "Фирма" }
+                        SuspenseBoundary {
+                            fallback: move |_| rsx! { span { class: "topbar-loading", "..." } },
+                            CompanySelector {}
+                        }
                     }
-                    div {
-                        p { style: "margin: 0; font-size: 14px; font-weight: 500; color: #ecf0f1;", "{user_name}" }
+                    div { class: "topbar-field",
+                        span { class: "topbar-label", "Обект" }
+                        SuspenseBoundary {
+                            fallback: move |_| rsx! { span { class: "topbar-loading", "..." } },
+                            ShopSelector {}
+                        }
                     }
-                }
-
-                div { style: "padding: 0 20px 12px;",
+                    div { class: "topbar-spacer" }
+                    div { class: "topbar-user",
+                        div { class: "topbar-avatar", "{initial}" }
+                        span { class: "topbar-username", "{user_name}" }
+                    }
                     button {
-                        class: "nav-link",
-                        style: "width: 100%; text-align: left; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.13); color: #e6f1f4; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500;",
+                        class: "topbar-btn",
+                        title: "Смяна на темата",
                         onclick: move |_| {
                             let next = if APP_THEME.peek().as_str() == "dark" { "light" } else { "dark" };
                             *APP_THEME.write() = next.to_string();
                             #[cfg(feature = "web")]
                             crate::auth::apply_theme(next, true);
                         },
-                        if APP_THEME.read().as_str() == "dark" { "☀️ Светла тема" } else { "🌙 Тъмна тема" }
+                        if dark { "☀️ Светла" } else { "🌙 Тъмна" }
                     }
-                }
-                SuspenseBoundary {
-                    fallback: move |_| rsx! { div { style: "padding: 10px 20px; color: #7f8c8d; font-size: 12px;", "Зареждане на фирми..." } },
-                    CompanySelector {}
-                }
-                SuspenseBoundary {
-                    fallback: move |_| rsx! { div { style: "padding: 10px 20px; color: #7f8c8d; font-size: 12px;", "Зареждане на обекти..." } },
-                    ShopSelector {}
-                }
-
-                div {
-                    style: "flex: 1; overflow-y: auto;",
-                    NavLink { to: "/", label: "Табло" }
-
-                    div {
-                        style: "border-top: 1px solid #34495e; margin: 15px 20px 5px; padding-top: 10px;",
-                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Продажби" }
-                    }
-                    NavLink { to: "/pos", label: "POS — Каса" }
-                    NavLink { to: "/sales", label: "Продажби" }
-                    NavLink { to: "/documents", label: "Документи" }
-                    NavLink { to: "/contracts", label: "Договори" }
-                    NavLink { to: "/shifts", label: "Смени" }
-                    NavLink { to: "/payments", label: "Разплащания" }
-                    NavLink { to: "/supplier-payments", label: "Плащания към доставчици" }
-                    NavLink { to: "/bank-transactions", label: "Банкови транзакции" }
-                    NavLink { to: "/wallets", label: "Портфейли (банки/каси)" }
-
-                    div {
-                        style: "border-top: 1px solid #34495e; margin: 15px 20px 5px; padding-top: 10px;",
-                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Каталог" }
-                    }
-                    NavLink { to: "/products", label: "Продукти" }
-                    NavLink { to: "/categories", label: "Категории" }
-                    NavLink { to: "/units", label: "Мерни единици" }
-                    NavLink { to: "/price-lists", label: "Ценови листи" }
-                    NavLink { to: "/price-rules", label: "Ценови правила" }
-                    NavLink { to: "/customers", label: "Клиенти" }
-                    NavLink { to: "/suppliers", label: "Доставчици" }
-
-                    div {
-                        style: "border-top: 1px solid #34495e; margin: 15px 20px 5px; padding-top: 10px;",
-                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Склад" }
-                    }
-                    NavLink { to: "/stock", label: "Наличности" }
-                    NavLink { to: "/locations", label: "Локации" }
-                    NavLink { to: "/purchases", label: "Доставки" }
-                    NavLink { to: "/receive", label: "Приемане (баркод)" }
-                    NavLink { to: "/ai-scan", label: "AI сканиране (доставка)" }
-
-                    div {
-                        style: "border-top: 1px solid #34495e; margin: 15px 20px 5px; padding-top: 10px;",
-                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Ресторант" }
-                    }
-                    NavLink { to: "/tables", label: "Маси" }
-                    NavLink { to: "/kitchen", label: "Кухня" }
-
-                    div {
-                        style: "border-top: 1px solid #34495e; margin: 15px 20px 5px; padding-top: 10px;",
-                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Отчети" }
-                    }
-                    NavLink { to: "/reports", label: "Справки" }
-                    NavLink { to: "/vat-reports", label: "ДДС (НАП)" }
-                    NavLink { to: "/expenses", label: "Разходи" }
-
-                    div {
-                        style: "border-top: 1px solid #34495e; margin: 15px 20px 5px; padding-top: 10px;",
-                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Администрация" }
-                    }
-                    NavLink { to: "/companies", label: "Фирми" }
-                    NavLink { to: "/shops", label: "Обекти и каси" }
-                    NavLink { to: "/users", label: "Потребители" }
-                    NavLink { to: "/roles", label: "Роли и права" }
-                    NavLink { to: "/settings", label: "Настройки" }
-                    NavLink { to: "/audit", label: "Одит журнал" }
-                    NavLink { to: "/bank-accounts", label: "Банкови сметки" }
-                    NavLink { to: "/currencies", label: "Валутни курсове" }
-                    NavLink { to: "/fiscal", label: "Фискално (Tremol)" }
-                }
-
-                div {
-                    style: "padding: 20px; border-top: 1px solid rgba(255,255,255,0.08);",
                     button {
-                        class: "nav-link",
-                        style: "width: 100%; text-align: left; background: rgba(231,76,60,0.08); border: 1px solid rgba(231,76,60,0.35); color: #ff6b6b; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500;",
+                        class: "topbar-btn topbar-logout",
                         onclick: move |_| {
                             let token = crate::auth::sess_token();
                             spawn(async move {
@@ -546,14 +461,86 @@ fn AppLayout() -> Element {
                     }
                 }
             }
+            nav {
+                class: "sidebar",
+                div {
+                    style: "flex: 1; overflow-y: auto; padding-top: 6px;",
+                    NavLink { to: "/", label: "Табло" }
+
+                    div {
+                        style: "border-top: 1px solid rgba(255,255,255,0.08); margin: 15px 20px 5px; padding-top: 10px;",
+                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Продажби" }
+                    }
+                    NavLink { to: "/pos", label: "POS — Каса" }
+                    NavLink { to: "/sales", label: "Продажби" }
+                    NavLink { to: "/documents", label: "Документи" }
+                    NavLink { to: "/contracts", label: "Договори" }
+                    NavLink { to: "/shifts", label: "Смени" }
+                    NavLink { to: "/payments", label: "Разплащания" }
+                    NavLink { to: "/supplier-payments", label: "Плащания към доставчици" }
+                    NavLink { to: "/bank-transactions", label: "Банкови транзакции" }
+                    NavLink { to: "/wallets", label: "Портфейли (банки/каси)" }
+
+                    div {
+                        style: "border-top: 1px solid rgba(255,255,255,0.08); margin: 15px 20px 5px; padding-top: 10px;",
+                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Каталог" }
+                    }
+                    NavLink { to: "/products", label: "Продукти" }
+                    NavLink { to: "/categories", label: "Категории" }
+                    NavLink { to: "/units", label: "Мерни единици" }
+                    NavLink { to: "/price-lists", label: "Ценови листи" }
+                    NavLink { to: "/price-rules", label: "Ценови правила" }
+                    NavLink { to: "/customers", label: "Клиенти" }
+                    NavLink { to: "/suppliers", label: "Доставчици" }
+
+                    div {
+                        style: "border-top: 1px solid rgba(255,255,255,0.08); margin: 15px 20px 5px; padding-top: 10px;",
+                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Склад" }
+                    }
+                    NavLink { to: "/stock", label: "Наличности" }
+                    NavLink { to: "/locations", label: "Локации" }
+                    NavLink { to: "/purchases", label: "Доставки" }
+                    NavLink { to: "/receive", label: "Приемане (баркод)" }
+                    NavLink { to: "/ai-scan", label: "AI сканиране (доставка)" }
+
+                    div {
+                        style: "border-top: 1px solid rgba(255,255,255,0.08); margin: 15px 20px 5px; padding-top: 10px;",
+                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Ресторант" }
+                    }
+                    NavLink { to: "/tables", label: "Маси" }
+                    NavLink { to: "/kitchen", label: "Кухня" }
+
+                    div {
+                        style: "border-top: 1px solid rgba(255,255,255,0.08); margin: 15px 20px 5px; padding-top: 10px;",
+                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Отчети" }
+                    }
+                    NavLink { to: "/reports", label: "Справки" }
+                    NavLink { to: "/vat-reports", label: "ДДС (НАП)" }
+                    NavLink { to: "/expenses", label: "Разходи" }
+
+                    div {
+                        style: "border-top: 1px solid rgba(255,255,255,0.08); margin: 15px 20px 5px; padding-top: 10px;",
+                        span { style: "font-size: 11px; color: #7f8c8d; letter-spacing: 1px; font-weight: 600; text-transform: uppercase;", "Администрация" }
+                    }
+                    NavLink { to: "/companies", label: "Фирми" }
+                    NavLink { to: "/shops", label: "Обекти и каси" }
+                    NavLink { to: "/users", label: "Потребители" }
+                    NavLink { to: "/roles", label: "Роли и права" }
+                    NavLink { to: "/settings", label: "Настройки" }
+                    NavLink { to: "/audit", label: "Одит журнал" }
+                    NavLink { to: "/bank-accounts", label: "Банкови сметки" }
+                    NavLink { to: "/currencies", label: "Валутни курсове" }
+                    NavLink { to: "/fiscal", label: "Фискално (Tremol)" }
+                }
+            }
             main {
-                style: "flex: 1; margin-left: 250px; background: var(--bg); min-height: 100vh;",
+                style: "flex: 1; margin-left: 250px; padding-top: 52px; background: var(--bg); min-height: 100vh;",
                 div {
                     class: "container",
                     SuspenseBoundary {
                         fallback: move |_| rsx! {
                             div { style: "display: flex; justify-content: center; align-items: center; height: 100%;",
-                                p { style: "color: #7f8c8d; font-size: 16px;", "Зареждане на страницата..." }
+                                p { style: "color: var(--muted); font-size: 16px;", "Зареждане на страницата..." }
                             }
                         },
                         Outlet::<Route> {}
