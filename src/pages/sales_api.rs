@@ -2,8 +2,9 @@ use crate::models::{Sale, SaleLineInput};
 use crate::params;
 use dioxus::prelude::*;
 
-/// Само обикновен касов бон (без фактури, известия и проформи) се коригира
-/// на място; те се коригират с кредитно известие/сторно.
+/// Фактури и документи по банка (както и нефискални сметки) се коригират на
+/// място; фискално отпечатан касов бон (в брой/карта) се коригира с кредитно
+/// известие с отрицателен знак чрез „Връщане“.
 fn ensure_editable(sale: &Sale) -> Result<(), ServerFnError> {
     if sale.kind != "sale" {
         return Err(ServerFnError::new("Само продажба може да се коригира."));
@@ -11,14 +12,9 @@ fn ensure_editable(sale: &Sale) -> Result<(), ServerFnError> {
     if sale.status != "completed" {
         return Err(ServerFnError::new("Само завършена продажба може да се коригира."));
     }
-    if !sale.doc_type.is_empty() && sale.doc_type != "receipt" {
-        return Err(ServerFnError::new(
-            "Фактура се коригира с кредитно известие, а проформа — от „Документи“.",
-        ));
-    }
     if sale.fiscal_status.as_deref() == Some("printed") {
         return Err(ServerFnError::new(
-            "Фискално отпечатан бон се коригира със сторно чрез „Връщане“.",
+            "Фискално отпечатан бон се коригира с кредитно известие чрез „Връщане“.",
         ));
     }
     Ok(())

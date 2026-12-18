@@ -116,14 +116,17 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
     let register_id = open_shift.get("register_id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
 
     let shop_key = record_key(&original.shop_id);
-    // Връщането ползва същата група номерация като оригинала: фактура ->
-    // кредитно известие (обща последователност), сметка -> касов бон.
+    // Фактура и фискално отпечатан касов бон (в брой/карта) се коригират с
+    // кредитно известие с отрицателен знак; нефискална сметка — със сторно сметка.
     let orig_is_invoice = original.doc_type == "invoice";
-    let doc_type_val = if orig_is_invoice { "credit_note" } else { "receipt" };
+    let is_fiscal = original.fiscal_status.as_deref() == Some("printed");
+    let as_credit_note = orig_is_invoice || is_fiscal;
+    let doc_type_val = if as_credit_note { "credit_note" } else { "receipt" };
     let counter_key = crate::numbering::counter_key(crate::numbering::doc_group(doc_type_val), &original.shop_id);
-    let note = if orig_is_invoice {
+    let note = if as_credit_note {
         format!(
-            "Кредитно известие по фактура №{}",
+            "Кредитно известие по {} №{}",
+            if orig_is_invoice { "фактура" } else { "сметка" },
             original.invoice_number.clone().unwrap_or_else(|| original.number.to_string())
         )
     } else {
@@ -240,8 +243,8 @@ async fn return_sale(user_id: String, company_id: String, sale_id: String) -> Re
         .ok_or_else(|| ServerFnError::new("Връщането не е върнато от базата."))?;
     let mut sale: Sale = serde_json::from_value(sale_row.clone())
         .map_err(|e| ServerFnError::new(format!("Parse error: {}", e)))?;
-    if orig_is_invoice {
-        let inv = format!("{:010}", sale.number);
+    if as_credit_note {
+        let inv = crate::numbering::format_number(sale.number);
         query(
             "UPDATE type::record($id) SET invoice_number = $inv",
             params! { "id" => sale.id.as_deref().unwrap_or_default(), "inv" => inv },
@@ -350,7 +353,8 @@ pub fn Sales() -> Element {
                 match return_sale(uid, cid, sid).await {
                     Ok(s) => {
                         return_target.set(None);
-                        notice.set(Some(format!("Връщането е записано като сметка №{}.", s.number)));
+                        let label = if s.doc_type == "credit_note" { "кредитно известие" } else { "сметка" };
+                        notice.set(Some(format!("Връщането е записано като {} №{}.", label, crate::numbering::format_number(s.number))));
                         tick += 1;
                     }
                     Err(e) => {
@@ -645,7 +649,6 @@ pub fn Sales() -> Element {
                                             let is_checked = selected().contains(&sid);
                                             let can_return = s.kind == "sale" && s.status == "completed";
                                             let can_edit = s.kind == "sale" && s.status == "completed"
-                                                && (s.doc_type.is_empty() || s.doc_type == "receipt")
                                                 && s.fiscal_status.as_deref() != Some("printed");
                                             let is_invoice_doc = s.doc_type == "invoice" || s.doc_type == "credit_note";
                                             let mut on_detail = on_detail.clone();
@@ -744,7 +747,7 @@ pub fn Sales() -> Element {
                                                             }
                                                             if can_return {
                                                                 Button {
-                                                                    text: if s.doc_type == "invoice" { "Кредитно известие".to_string() } else { "Връщане".to_string() },
+                                                                    text: if s.doc_type == "invoice" || s.fiscal_status.as_deref() == Some("printed") { "Кредитно известие".to_string() } else { "Връщане".to_string() },
                                                                     variant: Some("danger".to_string()),
                                                                     onclick: move |_| { return_target.set(Some(sid_return.clone())); }
                                                                 }
@@ -820,7 +823,7 @@ pub fn Sales() -> Element {
             max_width: 1180,
             dark: true,
             p { style: "font-size: 13px; color: #7f8c8d; margin-bottom: 10px;",
-                "Сметка №{edit_number} — промените коригират наличностите. Плащанията не се променят."
+                "Документ №{edit_number} — промените коригират наличностите. Плащанията не се променят."
             }
             div { style: "display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px;",
                 div { class: "form-group",
