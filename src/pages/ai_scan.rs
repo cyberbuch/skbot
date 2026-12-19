@@ -93,20 +93,75 @@ fn chat_content(body: &str) -> String {
         .to_string()
 }
 
-fn prompt(direction: &str, multipage: bool) -> String {
+fn prompt(direction: &str, multipage: bool, our_name: &str, our_eik: &str, our_vat: &str) -> String {
     let who = if direction == "in" {
-        "This is a PURCHASE: counterpart is the supplier (issuer of the invoice)."
+        "This is a PURCHASE: the counterpart is the supplier (the OTHER company, not us)."
     } else {
-        "This is a SALE: counterpart is the customer (recipient), not our company."
+        "This is a SALE: the counterpart is the customer (the OTHER company, not us)."
     };
     let page_hint = if multipage {
         " The user marked this as a MULTI-PAGE invoice: combine all line items across pages and take totals from the last page. Ignore duplicate copies, warranty cards and delivery protocols."
     } else {
         " Only the first page of the document is scanned."
     };
+    let our_ident = {
+        let mut parts = Vec::new();
+        if !our_name.trim().is_empty() { parts.push(format!("name \"{}\"", our_name.trim())); }
+        if !our_eik.trim().is_empty() { parts.push(format!("EIK {}", our_eik.trim())); }
+        if !our_vat.trim().is_empty() { parts.push(format!("VAT {}", our_vat.trim())); }
+        if parts.is_empty() { String::new() } else { format!(" OUR company is {}.", parts.join(", ")) }
+    };
+    let parties = " The invoice has TWO parties. Extract supplier_name/supplier_eik/supplier_vat_number for the seller/issuer and buyer_name/buyer_eik/buyer_vat_number for the buyer/recipient. counterpart_name/counterpart_eik/counterpart_vat_number MUST be the party that is NOT our company (the one with a DIFFERENT EIK/VAT). Never return our own company as the counterpart.";
     format!(
-        "Extract a Bulgarian invoice as JSON only. Keys: invoice_number, issue_date (YYYY-MM-DD), due_date, document_type (01 invoice, 02 debit note, 03 credit note), counterpart_name, counterpart_eik (digits only), counterpart_vat_number (with country prefix e.g. BG), currency, currency_rate, payment_method, payment_note, vat_exemption_reason, tax_event_date, original_invoice_number, total_net_amount, total_vat_amount, total_amount, lines (array of description, quantity, unit, unit_price, vat_rate, net_amount, vat_amount, total_amount). Amounts as strings with 2 decimals. unit_price is net without VAT. unit is UN/CEFACT (C62 pcs, KGM kg, LTR litre, MTR metre) else C62. vat_rate is 20, 9 or 0. Empty string if unknown. {who}{page_hint}"
+        "Extract a Bulgarian invoice as JSON only. Keys: invoice_number, issue_date (YYYY-MM-DD), due_date, document_type (01 invoice, 02 debit note, 03 credit note), counterpart_name, counterpart_eik (digits only), counterpart_vat_number (with country prefix e.g. BG), supplier_name, supplier_eik, supplier_vat_number, buyer_name, buyer_eik, buyer_vat_number, currency, currency_rate, payment_method, payment_note, vat_exemption_reason, tax_event_date, original_invoice_number, total_net_amount, total_vat_amount, total_amount, lines (array of description, quantity, unit, unit_price, vat_rate, net_amount, vat_amount, total_amount). Amounts as strings with 2 decimals. unit_price is net without VAT. unit is UN/CEFACT (C62 pcs, KGM kg, LTR litre, MTR metre) else C62. vat_rate is 20, 9 or 0. Empty string if unknown.{our_ident}{who}{parties}{page_hint}"
     )
+}
+
+/// Избира контрагента като страната, която НЕ е нашата фирма (по ЕИК/ДДС/име).
+fn select_counterpart(r: &mut AiScanResult, our_name: &str, our_eik: &str, our_vat: &str) {
+    fn digits(s: &str) -> String {
+        s.chars().filter(|c| c.is_ascii_digit()).collect()
+    }
+    let our_eik_d = digits(our_eik);
+    let our_vat_d = digits(our_vat);
+    let our_name_l = our_name.trim().to_lowercase();
+    let is_ours = |name: &str, eik: &str, vat: &str| -> bool {
+        let e = digits(eik);
+        let v = digits(vat);
+        (!our_eik_d.is_empty() && !e.is_empty() && e == our_eik_d)
+            || (!our_vat_d.is_empty() && !v.is_empty() && v == our_vat_d)
+            || (!our_name_l.is_empty() && !name.trim().is_empty() && name.trim().to_lowercase() == our_name_l)
+    };
+    let sup_is_ours = is_ours(&r.supplier_name, &r.supplier_eik, &r.supplier_vat_number);
+    let buy_is_ours = is_ours(&r.buyer_name, &r.buyer_eik, &r.buyer_vat_number);
+    let have_sup = !r.supplier_name.trim().is_empty() || !digits(&r.supplier_eik).is_empty();
+    let have_buy = !r.buyer_name.trim().is_empty() || !digits(&r.buyer_eik).is_empty();
+
+    if have_sup || have_buy {
+        let pick_buyer = if sup_is_ours {
+            true
+        } else if buy_is_ours {
+            false
+        } else {
+            r.direction == "out"
+        };
+        let (n, e, v) = if pick_buyer {
+            (r.buyer_name.clone(), r.buyer_eik.clone(), r.buyer_vat_number.clone())
+        } else {
+            (r.supplier_name.clone(), r.supplier_eik.clone(), r.supplier_vat_number.clone())
+        };
+        if !n.trim().is_empty() || !digits(&e).is_empty() {
+            r.counterpart_name = n;
+            r.counterpart_eik = e;
+            r.counterpart_vat_number = v;
+        }
+    }
+    // Никога не оставяй нашата фирма като контрагент.
+    if is_ours(&r.counterpart_name, &r.counterpart_eik, &r.counterpart_vat_number) {
+        r.counterpart_name.clear();
+        r.counterpart_eik.clear();
+        r.counterpart_vat_number.clear();
+    }
 }
 
 #[server]
@@ -120,10 +175,22 @@ pub async fn ai_scan_document(
 ) -> Result<AiScanResult, ServerFnError> {
     let __sess_token = user_id.clone();
     let user_id = crate::server::session::require_session(&__sess_token).await?;
-    use crate::db::query;
+    use crate::db::{fetch_one, query};
     use crate::server::guard::require_member;
 
     require_member(&user_id, &company_id).await?;
+
+    // Нашата фирма — за да разпознаем контрагента като ДРУГАТА страна.
+    let our = fetch_one::<serde_json::Value>(
+        "SELECT name, eik, vat_number FROM ONLY type::record($company_id)",
+        params!(company_id),
+    )
+    .await
+    .map_err(ServerFnError::new)?
+    .unwrap_or_default();
+    let our_name = our.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let our_eik = our.get("eik").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let our_vat = our.get("vat_number").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
     let raw = clean_b64(&content_base64);
     if raw.is_empty() {
@@ -137,7 +204,8 @@ pub async fn ai_scan_document(
         r.filename = filename;
         r.direction = "in".to_string();
         r.currency = if r.currency.is_empty() { "EUR".into() } else { r.currency };
-        enrich_scan(&user_id, &company_id, &mut r).await?;
+        select_counterpart(&mut r, &our_name, &our_eik, &our_vat);
+        enrich_scan(&__sess_token, &company_id, &mut r).await?;
         return Ok(r);
     }
 
@@ -207,7 +275,7 @@ pub async fn ai_scan_document(
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": "You extract Bulgarian invoices. Return only JSON."},
-            {"role": "user", "content": format!("{}\n\nOCR text:\n{}", prompt("in", multipage), text)}
+            {"role": "user", "content": format!("{}\n\nOCR text:\n{}", prompt("in", multipage, &our_name, &our_eik, &our_vat), text)}
         ]
     });
     let resp = http
@@ -232,7 +300,8 @@ pub async fn ai_scan_document(
     result.filename = filename;
     result.multipage = multipage;
     result.direction = "in".to_string();
-    enrich_scan(&user_id, &company_id, &mut result).await?;
+    select_counterpart(&mut result, &our_name, &our_eik, &our_vat);
+    enrich_scan(&__sess_token, &company_id, &mut result).await?;
     Ok(result)
 }
 
@@ -249,7 +318,7 @@ fn supplier_display(r: &AiScanResult) -> String {
 
 #[cfg(feature = "server")]
 async fn enrich_scan(
-    user_id: &str,
+    sess_token: &str,
     company_id: &str,
     r: &mut AiScanResult,
 ) -> Result<(), ServerFnError> {
@@ -313,6 +382,11 @@ async fn enrich_scan(
     }
 
     let eik_digits: String = r.counterpart_eik.chars().filter(|c| c.is_ascii_digit()).collect();
+    if r.counterpart_name.trim().is_empty() && eik_digits.is_empty() {
+        r.supplier_id = None;
+        r.supplier_vies = String::new();
+        return Ok(());
+    }
     let sups: Vec<crate::models::Supplier> = fetch_all(
         "SELECT * FROM supplier WHERE company_id = type::record($company_id)",
         params!(company_id),
@@ -342,7 +416,7 @@ async fn enrich_scan(
         let mut name = r.counterpart_name.clone();
         let mut addr = String::new();
         if !vat_for_vies.is_empty() {
-            match crate::server::vies::verify_vat(user_id.to_string(), vat_for_vies.clone()).await {
+            match crate::server::vies::verify_vat(sess_token.to_string(), vat_for_vies.clone()).await {
                 Ok(v) => {
                     vies_msg = if v.valid {
                         if let Some(n) = &v.name {
@@ -481,6 +555,47 @@ mod tests {
     }
 
     #[test]
+    fn selects_other_party_as_counterpart() {
+        // Нашата фирма е купувачът → контрагент е доставчикът (другият ЕИК).
+        let mut r = AiScanResult {
+            direction: "in".into(),
+            supplier_name: "Хинова 92 ЕООД".into(),
+            supplier_eik: "208875803".into(),
+            supplier_vat_number: "BG208875803".into(),
+            buyer_name: "Тест ЕООД".into(),
+            buyer_eik: "123456786".into(),
+            buyer_vat_number: "BG123456786".into(),
+            ..Default::default()
+        };
+        select_counterpart(&mut r, "Тест ЕООД", "123456786", "BG123456786");
+        assert_eq!(r.counterpart_name, "Хинова 92 ЕООД");
+        assert_eq!(r.counterpart_eik, "208875803");
+
+        // Нашата фирма е доставчикът → контрагент е купувачът.
+        let mut r2 = AiScanResult {
+            direction: "out".into(),
+            supplier_name: "Тест ЕООД".into(),
+            supplier_eik: "123456786".into(),
+            buyer_name: "Клиент ООД".into(),
+            buyer_eik: "999888777".into(),
+            ..Default::default()
+        };
+        select_counterpart(&mut r2, "Тест ЕООД", "123456786", "");
+        assert_eq!(r2.counterpart_name, "Клиент ООД");
+        assert_eq!(r2.counterpart_eik, "999888777");
+
+        // Никога не оставя нашата фирма като контрагент.
+        let mut r3 = AiScanResult {
+            direction: "in".into(),
+            counterpart_name: "Тест ЕООД".into(),
+            counterpart_eik: "123456786".into(),
+            ..Default::default()
+        };
+        select_counterpart(&mut r3, "Тест ЕООД", "123456786", "");
+        assert!(r3.counterpart_eik.is_empty());
+    }
+
+    #[test]
     fn parses_credit_note_type() {
         let xml = r#"<CreditNote xmlns="urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2"
  xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
@@ -557,6 +672,7 @@ fn section<'a>(xml: &'a str, start: &str, end: &str) -> &'a str {
 
 fn parse_ubl(xml: &str) -> AiScanResult {
     let supplier = section(xml, "<cac:AccountingSupplierParty", "</cac:AccountingSupplierParty>");
+    let buyer = section(xml, "<cac:AccountingCustomerParty", "</cac:AccountingCustomerParty>");
     let is_credit = xml.contains("<CreditNote") || !tag_value(xml, "CreditNoteTypeCode").is_empty();
 
     let mut lines = Vec::new();
@@ -595,6 +711,12 @@ fn parse_ubl(xml: &str) -> AiScanResult {
         counterpart_name: tag_value(supplier, "Name"),
         counterpart_eik: tag_value(supplier, "ID"),
         counterpart_vat_number: tag_value(supplier, "CompanyID"),
+        supplier_name: tag_value(supplier, "Name"),
+        supplier_eik: tag_value(supplier, "ID"),
+        supplier_vat_number: tag_value(supplier, "CompanyID"),
+        buyer_name: tag_value(buyer, "Name"),
+        buyer_eik: tag_value(buyer, "ID"),
+        buyer_vat_number: tag_value(buyer, "CompanyID"),
         currency: tag_value(xml, "DocumentCurrencyCode"),
         currency_rate: "1".into(),
         payment_method: String::new(),

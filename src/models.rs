@@ -624,6 +624,13 @@ pub struct AiScanResult {
     pub counterpart_name: String,
     pub counterpart_eik: String,
     pub counterpart_vat_number: String,
+    /// Двете страни по документа (за избор на контрагент, който не е нашата фирма).
+    pub supplier_name: String,
+    pub supplier_eik: String,
+    pub supplier_vat_number: String,
+    pub buyer_name: String,
+    pub buyer_eik: String,
+    pub buyer_vat_number: String,
     pub currency: String,
     pub currency_rate: String,
     pub payment_method: String,
