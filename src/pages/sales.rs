@@ -1,5 +1,5 @@
 use crate::auth::{CURRENT_COMPANY_ID, CURRENT_SHOP_ID};
-use crate::components::common::{Alert, Button, Card, ConfirmModal, LoadingSpinner, Modal};
+use crate::components::common::{Alert, Button, Card, ConfirmModal, IconButton, IconType, LoadingSpinner, Modal};
 use crate::components::forms::{SelectInput, TextInput};
 use crate::models::{Payment, Product, Sale, SaleLine, SaleLineInput};
 use crate::pages::products::quick_create_product;
@@ -713,42 +713,48 @@ pub fn Sales() -> Element {
                                                         }
                                                     }
                                                     td {
-                                                        div { style: "display: flex; gap: 6px;",
-                                                            Button {
-                                                                text: "Детайли".to_string(),
+                                                        div { style: "display: flex; gap: 5px; flex-wrap: wrap; align-items: center;",
+                                                            IconButton {
+                                                                icon: IconType::View,
                                                                 variant: Some("secondary".to_string()),
+                                                                title: Some("Детайли".to_string()),
                                                                 onclick: move |_| { on_detail(sid_detail.clone()); }
                                                             }
                                                             if s.number > 0 {
                                                                 Link {
                                                                     to: crate::Route::Receipt { id: sid.clone() },
-                                                                    class: "btn btn-secondary",
-                                                                    "Бон"
+                                                                    class: "icon-link",
+                                                                    title: "Касов бон",
+                                                                    "🧾"
                                                                 }
                                                             }
                                                             if is_invoice_doc {
                                                                 Link {
                                                                     to: crate::Route::InvoicePrint { id: sid.clone() },
-                                                                    class: "btn btn-secondary",
-                                                                    if s.doc_type == "credit_note" { "Известие" } else { "Фактура" }
+                                                                    class: "icon-link",
+                                                                    title: if s.doc_type == "credit_note" { "Кредитно известие (A4)" } else { "Фактура (A4)" },
+                                                                    "📄"
                                                                 }
                                                             }
                                                             if can_edit {
-                                                                Button {
-                                                                    text: "Редакция".to_string(),
-                                                                    variant: Some("secondary".to_string()),
+                                                                IconButton {
+                                                                    icon: IconType::Edit,
+                                                                    variant: Some("primary".to_string()),
+                                                                    title: Some("Редакция".to_string()),
                                                                     onclick: move |_| { on_edit_row(sid_edit.clone()); }
                                                                 }
-                                                                Button {
-                                                                    text: "Анулиране".to_string(),
+                                                                IconButton {
+                                                                    icon: IconType::Delete,
                                                                     variant: Some("danger".to_string()),
+                                                                    title: Some("Анулиране".to_string()),
                                                                     onclick: move |_| { void_target.set(Some(sid_void.clone())); }
                                                                 }
                                                             }
                                                             if can_return {
-                                                                Button {
-                                                                    text: if s.doc_type == "invoice" || s.fiscal_status.as_deref() == Some("printed") { "Кредитно известие".to_string() } else { "Връщане".to_string() },
+                                                                IconButton {
+                                                                    icon: IconType::Cancel,
                                                                     variant: Some("danger".to_string()),
+                                                                    title: Some(if s.doc_type == "invoice" || s.fiscal_status.as_deref() == Some("printed") { "Кредитно известие (сторно)".to_string() } else { "Връщане (сторно)".to_string() }),
                                                                     onclick: move |_| { return_target.set(Some(sid_return.clone())); }
                                                                 }
                                                             }
