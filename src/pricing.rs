@@ -26,10 +26,20 @@ pub fn scheme_price(purchase_price: f64, base_price: f64, markup_pct: f64, round
 /// Сума на отстъпката за брутна сума `gross` при ТО `discount_pct`%.
 /// Режим "pct": класическата формула gross*ТО/100 (отстъпка от цената).
 /// Режим "final": gross*ТО/(100+ТО) — ТО% от крайната (нетната) сума.
+/// Валиден ТО%: крайно число в [0, 100]. Невалидни стойности се санитаризират към 0.
+pub fn sanitize_discount_pct(v: f64) -> f64 {
+    if !v.is_finite() {
+        0.0
+    } else {
+        v.clamp(0.0, 100.0)
+    }
+}
+
 pub fn discount_amount(gross: f64, discount_pct: f64, mode: &str) -> f64 {
     if !gross.is_finite() || !discount_pct.is_finite() {
         return 0.0;
     }
+    let discount_pct = sanitize_discount_pct(discount_pct);
     if mode == "final" {
         let denom = 100.0 + discount_pct;
         if denom.abs() < 1e-9 {
@@ -45,6 +55,7 @@ pub fn discount_amount(gross: f64, discount_pct: f64, mode: &str) -> f64 {
 /// Нетна сума на ред след отстъпка. За режим "pct" е идентична с
 /// класическото gross*(1-ТО/100); за "final" — gross − gross*ТО/(100+ТО).
 pub fn line_total(gross: f64, discount_pct: f64, mode: &str) -> f64 {
+    let discount_pct = sanitize_discount_pct(discount_pct);
     if mode == "final" {
         round2(gross - discount_amount(gross, discount_pct, mode))
     } else {
@@ -127,6 +138,18 @@ mod tests {
 
     fn approx(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn sanitize_discount_clamps_to_valid_range() {
+        assert!(approx(sanitize_discount_pct(-5.0), 0.0));
+        assert!(approx(sanitize_discount_pct(150.0), 100.0));
+        assert!(approx(sanitize_discount_pct(f64::NAN), 0.0));
+        assert!(approx(sanitize_discount_pct(20.0), 20.0));
+        // line_total с невалиден ТО не произвежда отрицателни/NaN суми
+        assert!(line_total(100.0, -50.0, "pct").is_finite());
+        assert!(approx(line_total(100.0, -50.0, "pct"), 100.0));
+        assert!(approx(line_total(100.0, 150.0, "pct"), 0.0));
     }
 
     #[test]

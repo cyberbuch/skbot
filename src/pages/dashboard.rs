@@ -84,6 +84,9 @@ pub fn Dashboard() -> Element {
 
     let hook_company = company_id.clone();
     let hook_shop = shop_id.clone();
+    let exp_user = user_id.clone();
+    let exp_company = company_id.clone();
+    let exp_shop = shop_id.clone();
     let data = use_server_future(move || {
         let uid = user_id.clone();
         let cid = hook_company.clone();
@@ -92,6 +95,19 @@ pub fn Dashboard() -> Element {
             match cid {
                 Some(cid) => fetch_dashboard(uid, cid, sid).await,
                 None => Ok(DashboardData::default()),
+            }
+        }
+    })?;
+
+    // Изтичащи/изтекли партиди за избрания обект (виджет на таблото)
+    let expiry_alerts = use_server_future(move || {
+        let uid = exp_user.clone();
+        let cid = exp_company.clone();
+        let sid = exp_shop.clone();
+        async move {
+            match (cid, sid) {
+                (Some(cid), Some(sid)) => crate::pages::stock::fetch_expiry_alerts(uid, cid, sid).await,
+                _ => Ok(vec![]),
             }
         }
     })?;
@@ -133,6 +149,47 @@ pub fn Dashboard() -> Element {
                             }
                         }
                         Link { to: "/shifts", class: "btn btn-primary", "Отвори смяна" }
+                    }
+                }
+
+                {
+                    let alerts: Vec<crate::models::ExpiryAlert> = match &*expiry_alerts.read() {
+                        Some(Ok(list)) => list.clone(),
+                        _ => vec![],
+                    };
+                    if !alerts.is_empty() {
+                        rsx! {
+                            Card { title: Some(format!("Срок на годност — {} партиди за внимание", alerts.len())),
+                                div { style: "overflow-x: auto;",
+                                    table { class: "table",
+                                        thead { tr { th { "Продукт" } th { "Лот" } th { "Срок" } th { "Количество" } th { "Локация" } th { "Статус" } } }
+                                        tbody {
+                                            for a in alerts.iter().take(10) {
+                                                tr {
+                                                    td { "{a.product_name}" }
+                                                    td { "{a.lot_number}" }
+                                                    td { "{a.expiry_date}" }
+                                                    td { "{a.qty:.3}" }
+                                                    td { "{a.location_name}" }
+                                                    td {
+                                                        if a.level == "expired" {
+                                                            span { class: "badge badge-danger", "Изтекла" }
+                                                        } else {
+                                                            span { class: "badge badge-warning", "Изтича" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { style: "margin-top: 10px;",
+                                    Link { to: "/stock", class: "btn btn-secondary", "Към наличностите" }
+                                }
+                            }
+                        }
+                    } else {
+                        rsx! {}
                     }
                 }
 

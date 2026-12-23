@@ -163,6 +163,13 @@ user (global)
 - Permission enforcement on every server function — вече факт чрез
   `require_session` + `require_permission`/`require_member` в отделните функции.
 - Offline resilience review (local SurrealDB already runs on the till) — остава.
+- **Автоматичен backup по график — реализирано**: `scripts/install_cron.sh` инсталира cron
+  (всеки ден 03:30 `backup.sh`, всеки 1-ви 04:30 `restore_drill.sh`, лог в `backups/cron.log`).
+- **Dashboard виджет „Срок на годност" — реализиран**: `dashboard.rs` показва изтичащи/
+  изтекли партиди за избрания обект (повторно използва `stock::fetch_expiry_alerts`).
+- **Валидация на ТО% — реализирана**: `pricing::sanitize_discount_pct` (clamp 0..100) в
+  `discount_amount`/`line_total`; `save_customer` отхвърля ТО извън 0..100; UI клампове в
+  customers/price_rules формите (POS и документи вече клампваха).
 
 ## Data Model (SurrealDB, migrations 001–015)
 

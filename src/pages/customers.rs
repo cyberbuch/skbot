@@ -48,6 +48,9 @@ async fn save_customer(
     if name.trim().is_empty() {
         return Err(ServerFnError::new("Името е задължително."));
     }
+    if !discount_pct.is_finite() || !(0.0..=100.0).contains(&discount_pct) {
+        return Err(ServerFnError::new("Търговската отстъпка трябва да е число между 0 и 100%."));
+    }
     if let Some(eik) = eik.as_deref().filter(|e| !e.trim().is_empty()) {
         crate::validate::validate_eik(eik).map_err(ServerFnError::new)?;
     }
@@ -378,7 +381,20 @@ pub fn Customers() -> Element {
             TextInput { label: "МОЛ / лице за контакт".to_string(), value: mol }
             SelectInput { label: "Група клиенти".to_string(), value: group_id, options: group_options }
             SelectInput { label: "Индивидуален ценов лист (приоритет пред груповия)".to_string(), value: price_list_id, options: price_list_options }
-            TextInput { label: "Търговска отстъпка ТО %".to_string(), value: discount_pct, input_type: Some("number".to_string()), placeholder: Some("0".to_string()) }
+            TextInput {
+                label: "Търговска отстъпка ТО %".to_string(),
+                value: discount_pct,
+                input_type: Some("number".to_string()),
+                placeholder: Some("0".to_string()),
+                on_change: move |v: String| {
+                    // Клампира невалидни стойности (<0 или >100) още при въвеждане
+                    if let Ok(p) = v.replace(',', ".").parse::<f64>() {
+                        if p < 0.0 || p > 100.0 {
+                            discount_pct.set(format!("{}", p.clamp(0.0, 100.0)));
+                        }
+                    }
+                },
+            }
             SelectInput { label: "Формула на отстъпката".to_string(), value: discount_mode, options: mode_options }
             div { style: "display: flex; gap: 10px; justify-content: flex-end; margin-top: 16px;",
                 Button { text: "Отказ".to_string(), variant: Some("secondary".to_string()), onclick: move |_| show_form.set(false) }

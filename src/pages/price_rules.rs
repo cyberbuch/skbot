@@ -441,7 +441,19 @@ pub fn PriceRules() -> Element {
             on_close: move |_| show_form.set(false),
             TextInput { label: "Име".to_string(), value: name, required: true }
             div { style: "display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 12px;",
-                TextInput { label: "Отстъпка %".to_string(), value: discount_pct, required: true }
+                TextInput {
+                    label: "Отстъпка %".to_string(),
+                    value: discount_pct,
+                    required: true,
+                    input_type: Some("number".to_string()),
+                    on_change: move |v: String| {
+                        if let Ok(p) = v.replace(',', ".").parse::<f64>() {
+                            if p < 0.0 || p > 100.0 {
+                                discount_pct.set(format!("{}", p.clamp(0.0, 100.0)));
+                            }
+                        }
+                    },
+                }
                 TextInput { label: "Мин. количество на реда".to_string(), value: min_qty }
                 TextInput { label: "Мин. сума на кошницата (EUR)".to_string(), value: min_amount }
             }

@@ -1218,7 +1218,7 @@ pub async fn fetch_batches(
 }
 
 #[server]
-async fn fetch_expiry_alerts(
+pub async fn fetch_expiry_alerts(
     user_id: String,
     company_id: String,
     shop_id: String,
