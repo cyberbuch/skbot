@@ -62,9 +62,10 @@ pub fn plan_allocation(mut batches: Vec<BatchRef>, need: f64, method: &str) -> V
             if left <= 0.0 {
                 break;
             }
-            // последната партида поема остатъка (защита от закръгляне)
+            // последната партида поема остатъка (защита от закръгляне),
+            // но никога повече от собствения си остатък (при need > total)
             let take = if i + 1 == n {
-                left
+                left.min(b.qty)
             } else {
                 round2(need * b.qty / total).min(b.qty).min(left)
             };
@@ -159,6 +160,18 @@ mod tests {
         assert_eq!(plan, vec![("a".to_string(), 1.0), ("b".to_string(), 3.0), ("c".to_string(), 6.0)]);
         let sum: f64 = plan.iter().map(|(_, q)| q).sum();
         assert!((sum - 10.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn avg_never_overconsumes_a_batch() {
+        // need > total: всяка партида дава не повече от остатъка си, сумата = total
+        let bs = vec![b("a", 4.0, None, 1), b("b", 6.0, None, 2)];
+        let plan = plan_allocation(bs, 15.0, "avg");
+        let sum: f64 = plan.iter().map(|(_, q)| q).sum();
+        assert!((sum - 10.0).abs() < 0.001, "sum={sum}");
+        for (_, q) in &plan {
+            assert!(*q <= 6.0, "single batch overconsumed: {q}");
+        }
     }
 
     #[test]

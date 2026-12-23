@@ -27,8 +27,16 @@ pub fn scheme_price(purchase_price: f64, base_price: f64, markup_pct: f64, round
 /// Режим "pct": класическата формула gross*ТО/100 (отстъпка от цената).
 /// Режим "final": gross*ТО/(100+ТО) — ТО% от крайната (нетната) сума.
 pub fn discount_amount(gross: f64, discount_pct: f64, mode: &str) -> f64 {
+    if !gross.is_finite() || !discount_pct.is_finite() {
+        return 0.0;
+    }
     if mode == "final" {
-        round2(gross * discount_pct / (100.0 + discount_pct))
+        let denom = 100.0 + discount_pct;
+        if denom.abs() < 1e-9 {
+            // ТО = -100% е невалидно (деление на нула) — третираме като без отстъпка
+            return 0.0;
+        }
+        round2(gross * discount_pct / denom)
     } else {
         round2(gross * discount_pct / 100.0)
     }
@@ -119,6 +127,16 @@ mod tests {
 
     fn approx(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn discount_final_never_divides_by_zero() {
+        // ТО = -100% при режим "final" → знаменател 0; връща 0 вместо NaN/inf
+        assert!(approx(discount_amount(100.0, -100.0, "final"), 0.0));
+        assert!(discount_amount(100.0, -100.0, "final").is_finite());
+        assert!(discount_amount(f64::NAN, 10.0, "pct").is_finite());
+        // нормален случай не се променя
+        assert!(approx(discount_amount(120.0, 20.0, "final"), 20.0));
     }
 
     #[test]
