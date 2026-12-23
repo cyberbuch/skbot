@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="bg" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Документация — skbot (склад бот)</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("skbot-theme");
+        var theme = saved || (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="stylesheet" href="../styles.css">
+  <meta name="description" content="Потребителска документация на skbot (склад бот): каса, продажби, документи, склад, доставки, справки, настройки, номерация и AI сканиране — със снимки на екраните.">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="../" aria-label="skbot начало">
+      <img src="../favicon.svg" alt="" width="32" height="32">
+      <span class="brand-name">skbot</span>
+      <span class="brand-sub">документация</span>
+    </a>
+    <nav class="nav-links" aria-label="Основна навигация">
+      <a href="../#features">Функции</a>
+      <a href="../#tech">Технологии</a>
+      <a href="https://botyaga.xyz/" target="_blank" rel="noopener">Форум</a>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Превключване на темата" title="Превключване на темата">
+        <span class="theme-toggle-icon" aria-hidden="true">☀️</span>
+        <span class="theme-toggle-label">Светла</span>
+      </button>
+      <a class="nav-github" href="https://github.com/cyberbuch/skbot" target="_blank" rel="noopener" aria-label="skbot в GitHub" title="skbot в GitHub">
+        <svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow">Ръководство за употреба</p>
+        <h1>Потребителска документация</h1>
+        <p class="lead">Как се работи в <strong>skbot (склад бот)</strong> — стъпка по стъпка и със снимки на екраните: каса, продажби, документи, склад, доставки, справки, настройки на фирмата, номерация и AI сканиране.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#start">Започни отначало</a>
+          <a class="btn btn-ghost" href="../">Към сайта</a>
+        </div>
+      </div>
+      <div class="mock-card" aria-hidden="true"><div class="mock-bar"></div><div class="mock-body"><div class="mock-line w80"></div><div class="mock-line w60"></div><div class="mock-line w70"></div><div class="mock-line w40"></div></div></div>
+    </div>
+  </section>
+
+  <section id="start" class="section">
+    <div class="wrap">
+      <h2 class="section-title">Начало</h2>
+      <p class="section-sub">Първи стъпки след влизане.</p>
+      <div class="doc-grid">
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Влезте с вашия имейл и парола.</li>
+            <li>От <strong>горната лента</strong> изберете <strong>фирма</strong> и <strong>обект</strong> — цялата работа е за избраната фирма и обект.</li>
+            <li>Числото в жълто поле е текущата смяна — отворете смяна преди продажби.</li>
+            <li>Имате <strong>светла</strong> и <strong>тъмна</strong> тема (бутона в дясно горе).</li>
+            <li>Кликнете върху името си в дясно горе за <strong>профил</strong>: снимка, смяна на парола, данни на фирмата и лого.</li>
+          </ol>
+        </div>
+        <figure class="doc-shot">
+          <img src="img/13-profile.png" alt="Профил на потребителя" loading="lazy">
+          <figcaption>Профил: снимка, смяна на парола, данни на фирмата и лого.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="pos" class="section section-alt">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">🧾</span> Каса (POS)</h2>
+      <p class="section-sub">Бърза продажба на касата.</p>
+      <div class="doc-grid">
+        <figure class="doc-shot">
+          <img src="img/01-pos.png" alt="Каса (POS)" loading="lazy">
+          <figcaption>Касата: продукти, количка и плащане.</figcaption>
+        </figure>
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Сканирайте <strong>баркод</strong> или потърсете продукт по име.</li>
+            <li>Добавете редове и при необходимост <strong>отстъпка по ред</strong>.</li>
+            <li>Изберете начин на плащане: <strong>брой, карта, банка, ваучер</strong> (и комбинации).</li>
+            <li>При нужда пуснете <strong>задържана сметка</strong>, за да я върнете по-късно.</li>
+            <li>При продажба на <strong>фактура</strong> изберете клиента и вид „Фактура“ — номерът е 10-цифрен с водещи нули.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="sales" class="section">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">🧮</span> Продажби</h2>
+      <p class="section-sub">Списък, детайли, редакция и връщане.</p>
+      <div class="doc-grid">
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Списъкът показва номер, дата, касиер, клиент, сума и статус.</li>
+            <li>Икони в колоната „Действия“: 👁 детайли, 🧾 бон, 📄 фактура/известие (A4), ✏️ редакция, 🗑 анулиране, ⊘ връщане/кредитно.</li>
+            <li><strong>Фактури и документи по банка</strong> се редактират на място (✏️).</li>
+            <li><strong>Фискално отпечатан касов бон</strong> (в брой/карта) се коригира с <strong>кредитно известие</strong> с отрицателен знак (⊘), а не с редакция.</li>
+            <li>Нефискална сметка се връща с „Връщане“ (сторно сметка).</li>
+            <li>С отметка на няколко сметки ги <strong>обедините във фактура</strong> в дясно горе.</li>
+          </ol>
+        </div>
+        <figure class="doc-shot">
+          <img src="img/02-sales.png" alt="Продажби" loading="lazy">
+          <figcaption>Продажби: списък с компактни икони за действия.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="documents" class="section section-alt">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">📄</span> Документи</h2>
+      <p class="section-sub">Фактури, кредитни/дебитни известия, проформи, поръчки, оферти.</p>
+      <div class="doc-grid">
+        <figure class="doc-shot">
+          <img src="img/03-documents.png" alt="Документи" loading="lazy">
+          <figcaption>Списък с документи и бутон „+ Нов документ“.</figcaption>
+        </figure>
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Натиснете <strong>+ Нов документ</strong> и изберете вид: Фактура, Кредитно, Дебитно, Проформа, Поръчка, Оферта или Сметка.</li>
+            <li>Клиентът се търси по име или <strong>ЕИК</strong>.</li>
+            <li>Продуктите се добавят от търсачката за <strong>баркод</strong> (Enter добавя ред), а на всеки ред има и <strong>търсачка на реда</strong> (име/баркод/SKU), която заменя продукта.</li>
+            <li>Колоните <strong>„Сериен №“</strong> и <strong>„Основание за неначисляване на ДДС“</strong> се показват само когато са нужни — редовете остават чисти при масови операции.</li>
+            <li>За проформа/поръчка/оферта документът е <strong>чернова</strong> (без наличности и данък); от черновата я превърнете в продажба или фактура.</li>
+          </ol>
+        </div>
+      </div>
+      <div class="doc-grid" style="margin-top:24px;">
+        <figure class="doc-shot">
+          <img src="img/11-document-modal.png" alt="Модал Нов документ" loading="lazy">
+          <figcaption>Модал „Нов документ“: таблица с редове, търсачка на реда и условна колона за ДДС.</figcaption>
+        </figure>
+        <div class="doc-text">
+          <p>В модела на документа лентата с продуктите винаги е под ръка за бързо добавяне с баркод, а на всеки ред можете да смените продукта с търсачка. При 0% ДДС се появява падащ списък с <strong>основание (VATEX код)</strong>; при продукт със сериен номер — поле <strong>„Сериен №“</strong>.</p>
+        </div>
+      </div>
+      <div class="doc-grid" style="margin-top:24px;">
+        <div class="doc-text">
+          <h3 class="doc-h">Бързо добавяне на нов продукт</h3>
+          <p>Ако продуктът още го няма в каталога, в модалa на документа натиснете <strong>+ Нов продукт</strong> — попълнете име, баркод, продажна и доставна цена и ДДС ставка. Продуктът се запазва в каталога и се добавя като ред.</p>
+        </div>
+        <figure class="doc-shot">
+          <img src="img/12-new-product.png" alt="Нов продукт в документ" loading="lazy">
+          <figcaption>Бързо добавяне на нов продукт към документа.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="stock" class="section">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">📦</span> Склад и наличности</h2>
+      <p class="section-sub">Наличности, партиди, срокове и локации.</p>
+      <div class="doc-grid">
+        <figure class="doc-shot">
+          <img src="img/04-stock.png" alt="Наличности" loading="lazy">
+          <figcaption>Наличности по обекти, партиди и срокове.</figcaption>
+        </figure>
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Наличностите са по <strong>обекти</strong>; локациите (зони, стелажи, клетки) се включват като опция.</li>
+            <li>Партидите се разпределят автоматично: <strong>FIFO / LIFO / FEFO</strong> или ръчно.</li>
+            <li>За хранителни/аптечни стоки — <strong>срок на годност</strong>, известия за изтичащи/изтекли партиди и блокиране на продажба на изтекла стока.</li>
+            <li>Ревизии и <strong>трансфери</strong> между обекти (със запазване на срок и лот).</li>
+            <li>Ниските наличности показват <strong>автоматична заявка</strong> към доставчик.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="purchases" class="section section-alt">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">🚚</span> Доставки</h2>
+      <p class="section-sub">Приемане на стока от доставчици.</p>
+      <div class="doc-grid">
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Отивате в <strong>Доставки</strong> и създавате чернова доставка.</li>
+            <li>Добавяте продукти с количество, цена, <strong>лот</strong>, <strong>срок на годност</strong> и (по желбание) локация.</li>
+            <li>При потвърждаване на доставката се създават <strong>партиди</strong> и се увеличава наличността.</li>
+            <li>Приемането с <strong>баркод</strong> е в „Приемане (баркод)“.</li>
+            <li>Плащанията към доставчици се отбелязват в „Плащания към доставчици“.</li>
+          </ol>
+        </div>
+        <figure class="doc-shot">
+          <img src="img/05-purchases.png" alt="Доставки" loading="lazy">
+          <figcaption>Доставки: списък и чернови.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="reports" class="section">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">📊</span> Справки</h2>
+      <p class="section-sub">Обороти, контрагенти, стоки, дни и хронология.</p>
+      <div class="doc-grid">
+        <figure class="doc-shot">
+          <img src="img/06-reports.png" alt="Справки" loading="lazy">
+          <figcaption>Справки: обобщение и табове.</figcaption>
+        </figure>
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Изберете период и обхват (обект или група обекти) и натиснете <strong>Обнови</strong>.</li>
+            <li>Табове: <strong>Обобщение, Клиенти, Доставчици, Стоки, Обороти по дни, Хронология</strong>.</li>
+            <li><strong>Печат (PDF)</strong> извежда само активния таб; <strong>„Печат на всички справки“</strong> — пълен отчет с нов лист за всяка справка.</li>
+            <li>Експорт в <strong>CSV / XLSX / ODS</strong>; ДДС дневници — в „ДДС (НАП)“.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="settings" class="section section-alt">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">⚙️</span> Настройки на фирмата</h2>
+      <p class="section-sub">Настройки на ниво фирма, подредени в табове.</p>
+      <div class="doc-grid">
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Таб <strong>Основни</strong>: колонтитули на бона, метод за партиди, вътрешни локации, блокиране на изтекли партиди и <strong>Mistral API ключ</strong>.</li>
+            <li>Таб <strong>Номерация</strong>: диапазони на документите по обекти (вж. по-долу).</li>
+            <li><strong>Глобалните настройки</strong> (SMTP и парола, S3 архиви) са в отделна страница.</li>
+          </ol>
+        </div>
+        <figure class="doc-shot">
+          <img src="img/07-company-settings.png" alt="Настройки на фирмата" loading="lazy">
+          <figcaption>Настройки на фирмата: бон, склад и AI ключ.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="numbering" class="section">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">🔢</span> Номерация по обекти</h2>
+      <p class="section-sub">Всяка група документи с диапазон за всеки обект.</p>
+      <div class="doc-grid">
+        <figure class="doc-shot">
+          <img src="img/08-numbering.png" alt="Номерация по обекти" loading="lazy">
+          <figcaption>Таб „Номерация“: начален номер, последен и следващ за всеки обект.</figcaption>
+        </figure>
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Задайте <strong>начален номер</strong> за всяка група (диапазон) на всеки обект.</li>
+            <li><strong>Фактура, Дебитно и Кредитно</strong> използват една обща последователност; <strong>Проформа, Поръчка, Оферта и Сметка</strong> — отделни.</li>
+            <li>Номерът е <strong>10-цифрен с водещи нули</strong> (според ЗДДС).</li>
+            <li>Не може да се зададе начален номер под вече издадените.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="scan" class="section section-alt">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">🤖</span> AI сканиране на фактура</h2>
+      <p class="section-sub">Снимка, PDF или UBL XML → чернова доставка.</p>
+      <div class="doc-grid">
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Качете <strong>снимка, PDF или XML</strong> фактура.</li>
+            <li>Скенерът разпознава доставчик, дати, суми, ДДС и редове.</li>
+            <li>Контрагентът винаги е <strong>другата фирма</strong> с другия ЕИК/ДДС — не вашата собствена.</li>
+            <li>Маркирайте <strong>многостранична</strong>, ако фактурата е на няколко страници.</li>
+            <li>Редовете се обвързват с продуктите в каталога; несъвпадналите може да ги обучите.</li>
+          </ol>
+        </div>
+        <figure class="doc-shot">
+          <img src="img/09-ai-scan.png" alt="AI сканиране" loading="lazy">
+          <figcaption>AI сканиране на фактура.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="catalog" class="section">
+    <div class="wrap">
+      <h2 class="section-title"><span class="doc-ico">🏷️</span> Продукти и каталог</h2>
+      <p class="section-sub">Продукти, категории, мерни едини и ценови листи.</p>
+      <div class="doc-grid">
+        <figure class="doc-shot">
+          <img src="img/10-products.png" alt="Продукти" loading="lazy">
+          <figcaption>Каталог с продукти.</figcaption>
+        </figure>
+        <div class="doc-text">
+          <ol class="doc-steps">
+            <li>Продукти: име, баркод/SKU, цени, ДДС ставка, мерна единица, снимка.</li>
+            <li>При нужда — <strong>серийни номера</strong>, <strong>срок на годност</strong>, <strong>гаранционни карти</strong> и сервизни фирми.</li>
+            <li>Категории и мерни едини — в съответните страници в „КАТАЛОГ“.</li>
+            <li>Ценови листи и <strong>ценови правила</strong> за комбинирани отстъпки.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span><strong>skbot</strong> (склад бот) · © 2026 · <strong>Open source</strong> под <a href="https://github.com/cyberbuch/skbot/blob/main/LICENSE">BSD-3-Clause</a> · <a href="https://botyaga.xyz/" target="_blank" rel="noopener">Форум за въпроси и отговори</a></span>
+    <span class="footer-domain">skbot.sbs</span>
+  </div>
+</footer>
+
+<style>
+  .doc-ico { margin-right: 6px; }
+  .doc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: center; margin-top: 24px; }
+  .doc-grid .doc-text { min-width: 0; }
+  .doc-steps { margin: 0; padding-left: 22px; }
+  .doc-steps li { margin: 8px 0; line-height: 1.55; }
+  .doc-h { font-size: 16px; margin: 0 0 8px; }
+  .doc-shot { margin: 0; }
+  .doc-shot img { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0,0,0,0.14); background: var(--surface); }
+  .doc-shot figcaption { margin-top: 10px; font-size: 13px; color: var(--muted); text-align: center; }
+  .hero-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
+  .btn-ghost { display: inline-block; padding: 10px 18px; border-radius: 8px; border: 1px solid var(--border); color: var(--text); text-decoration: none; }
+  @media (max-width: 900px) { .doc-grid { grid-template-columns: 1fr; } }
+</style>
+
+<script>
+  (function () {
+    var btn = document.getElementById("theme-toggle");
+    if (!btn) return;
+    var icon = btn.querySelector(".theme-toggle-icon");
+    var label = btn.querySelector(".theme-toggle-label");
+    function sync() {
+      var light = document.documentElement.getAttribute("data-theme") === "light";
+      icon.textContent = light ? "🌙" : "☀️";
+      label.textContent = light ? "Тъмна" : "Светла";
+      var text = light ? "Превключи към тъмна тема" : "Превключи към светла тема";
+      btn.setAttribute("aria-label", text);
+      btn.title = text;
+    }
+    sync();
+    btn.addEventListener("click", function () {
+      var next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      try { localStorage.setItem("skbot-theme", next); } catch (e) {}
+      sync();
+    });
+  })();
+</script>
+</body>
+</html>
