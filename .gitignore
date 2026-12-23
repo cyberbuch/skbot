@@ -7,4 +7,6 @@ skbot_data.db
 *.log
 # Local reference materials, sample invoices and secrets — never committed or pushed.
 secret/
+# Media assets (video/screenshots) hosted on S3 — uploaded separately, not in git.
+media/
 /backups
